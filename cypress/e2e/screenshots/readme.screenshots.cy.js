@@ -91,7 +91,7 @@ describe('README screenshots', () => {
     cy.visit('/consumers');
     cy.contains('h1', 'Consumers', { timeout: 20000 }).should('be.visible');
     cy.get('table tbody tr td a', { timeout: 20000 }).first().click();
-    cy.contains('Position').should('be.visible');
+    cy.contains('h2', 'State', { timeout: 20000 }).should('be.visible');
     cy.screenshot('consumers-detail', { overwrite: true });
   });
 
