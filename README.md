@@ -1,4 +1,4 @@
-This is an admin dashboard for inspecting a running [node-event-storage](https://github.com/albe/node-event-storage) on the same machine. It is built using [Remix](https://remix.run/) with modern React and based on the [Adminator](https://github.com/puikinsh/Adminator-admin-dashboard) theme.
+This is an admin dashboard for inspecting a running [node-event-storage](https://github.com/albe/node-event-storage) on the same machine. It is built using [React Router](https://reactrouter.com/) with modern React. It follows the light or dark theme of the system, which can be overridden in the sidebar.
 
 ## Screenshots
 

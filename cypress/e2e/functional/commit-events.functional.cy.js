@@ -4,7 +4,7 @@ const storeLockPath = Cypress.env('STORE_LOCK_PATH') || 'build/data/eventstore.l
 describe('Commit Events', () => {
   it('shows the commit-events form', () => {
     cy.visit('/commit-events');
-    cy.contains('Commit Events').should('be.visible');
+    cy.contains('h1', 'Commit events').should('be.visible');
     cy.get('#streamName').should('be.visible');
     cy.get('#events').should('be.visible');
     cy.get('[type=submit]').should('be.disabled');
@@ -40,7 +40,7 @@ describe('Commit Events', () => {
       JSON.stringify([{ type: 'OrderPlaced', orderId: 'abc-123' }], null, 2),
       { parseSpecialCharSequences: false }
     );
-    cy.get('button[aria-expanded]').click();
+    cy.get('[aria-controls=metadata-section]').click();
     cy.get('#metadata').should('be.visible');
     cy.get('#metadata').type(
       JSON.stringify({ correlationId: 'req-456', source: 'admin-ui' }, null, 2),
@@ -74,9 +74,9 @@ describe('Commit Events - Locked Store', () => {
     cy.contains('locked by an external process').should('be.visible');
   });
 
-  it('hides the Commit Events nav item when locked', () => {
+  it('hides the Commit events nav item when locked', () => {
     cy.visit('/');
-    cy.contains('a', 'Commit Events').should('not.exist');
+    cy.contains('a', 'Commit events').should('not.exist');
   });
 });
 

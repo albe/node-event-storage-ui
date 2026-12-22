@@ -1,136 +1,107 @@
 import { Link, useLoaderData } from 'react-router';
-import getEventStore from '../../eventstore';
+import { Plus, Workflow } from 'lucide-react';
+import { listConsumers } from '../consumers.server';
+import Meter from '../components/meter';
+import PageHeader from '../components/page-header';
+import Pager from '../components/pager';
 import usePagination from '../hooks/paginate';
+import useStoreLink from '../hooks/store';
+import { formatNumber, pluralize } from '../../helpers/format';
 
-export const meta = () => [{ title: 'event-storage: Consumer Browser' }];
-
-function normalizeScannedConsumer(scannedConsumer) {
-  if (typeof scannedConsumer === 'string') {
-    const splitIndex = scannedConsumer.lastIndexOf('.');
-    const streamName = splitIndex >= 0 ? scannedConsumer.slice(0, splitIndex) : scannedConsumer;
-    const consumerName = splitIndex >= 0 ? scannedConsumer.slice(splitIndex + 1) : scannedConsumer;
-    return {
-      name: scannedConsumer,
-      streamName,
-      consumerName
-    };
-  }
-
-  return {
-    name: scannedConsumer.name,
-    streamName: scannedConsumer.stream,
-    consumerName: scannedConsumer.identifier
-  };
-}
+export const meta = () => [{ title: 'Consumers · event-storage' }];
 
 export async function loader({ request }) {
-  const url = new URL(request.url);
-  const storeNameOverride = url.searchParams.get('store') || undefined;
-  const storeSearch = storeNameOverride ? `?store=${encodeURIComponent(storeNameOverride)}` : '';
-  const { eventstore } = await getEventStore({ readOnly: true }, storeNameOverride);
-
-  const consumers = await new Promise((resolve, reject) => {
-    eventstore.scanConsumers((err, scannedConsumers) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve(scannedConsumers);
-    });
-  });
-
-  return {
-    storeSearch,
-    streamCount: Object.keys(eventstore.streams).length,
-    consumers: consumers.map(normalizeScannedConsumer).sort((a, b) => a.name.localeCompare(b.name))
-  };
+  const storeName = new URL(request.url).searchParams.get('store') || undefined;
+  return { consumers: await listConsumers(storeName) };
 }
 
-export default function ConsumerBrowser() {
-  const { consumers, streamCount, storeSearch } = useLoaderData();
-  const [start, end, nextPage, prevPage, hasNext, hasPrev] = usePagination(consumers.length);
+function ConsumerProgress({ consumer }) {
+  const { position, streamLength, consumerName } = consumer;
+  if (position === null) {
+    return <span className="badge badge--danger">Unreadable</span>;
+  }
+  const behind = Math.max(0, streamLength - position);
+  return behind === 0 ? (
+    <span className="badge badge--success">Up to date</span>
+  ) : (
+    <div style={{ minWidth: 140 }}>
+      <Meter value={position} max={streamLength} label={`Progress of ${consumerName}`} />
+      <span className="hint num">{pluralize(behind, 'event')} behind</span>
+    </div>
+  );
+}
+
+export default function Consumers() {
+  const { consumers } = useLoaderData();
+  const storeLink = useStoreLink();
+  const { start, end, prevPage, nextPage } = usePagination(consumers.length);
+  const createButton = (
+    <Link to={storeLink('/consumers/create')} className="btn btn--primary">
+      <Plus size={16} aria-hidden="true" /> Create consumer
+    </Link>
+  );
 
   return (
-    <div className="page-stack">
-      <section className="page-hero hero">
-        <div className="hero-text">
-          <div className="page-eyebrow eyebrow">Consumers</div>
-          <h2 className="page-title hero-title">Consumer Browser</h2>
-          <p className="page-subtitle hero-sub">Browse registered consumers and open their details.</p>
-        </div>
-        <div className="page-actions hero-actions">
-          <span className="page-pill">
-            <i className="material-icons">sync_alt</i>
-            {consumers.length} registered
-          </span>
-          <span className="page-pill">
-            <i className="material-icons">view_stream</i>
-            {streamCount} streams available
-          </span>
-          <Link to={`/consumers/create${storeSearch}`} className="btn btn--primary">
-            Create Consumer
-          </Link>
-        </div>
-      </section>
+    <>
+      <PageHeader title="Consumers" actions={consumers.length > 0 && createButton}>
+        {pluralize(consumers.length, 'consumer')} in this store
+      </PageHeader>
 
-      <section className="admin-panel card">
-        <div className="admin-panel__header card-head">
-          <div className="card-title-wrap">
-            <div className="panel-eyebrow eyebrow">Registry</div>
-            <h3 className="panel-title card-title">Registered consumers</h3>
+      <section className="card">
+        {consumers.length === 0 ? (
+          <div className="empty">
+            <Workflow size={24} aria-hidden="true" />
+            <strong>No consumers yet</strong>
+            <span>A consumer follows a stream and derives a state from its events.</span>
+            {createButton}
           </div>
-          <span className="tag t-primary">{consumers.length} registered</span>
-        </div>
-        <div className="admin-panel__body admin-panel__body--compact">
-          <div className="admin-table-wrap table-scroll">
-            <table className="table table-hover admin-table data-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Stream</th>
-                </tr>
-              </thead>
-              <tbody>
-                {consumers.slice(start, end).map(({ name, streamName, consumerName }) => {
-                  const consumerPath = `/consumers/${encodeURIComponent(name)}${storeSearch}`;
-                  return (
-                    <tr key={name}>
-                      <td className="cell-name">
-                        <Link to={consumerPath}>{consumerName}</Link>
+        ) : (
+          <>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Stream</th>
+                    <th className="right">Position</th>
+                    <th style={{ width: '25%' }}>Progress</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {consumers.slice(start, end).map((consumer) => (
+                    <tr key={consumer.name}>
+                      <td className="name">
+                        <Link to={storeLink(`/consumers/${encodeURIComponent(consumer.name)}`)}>{consumer.consumerName}</Link>
                       </td>
                       <td>
-                        <Link to={consumerPath} className="tag t-info">
-                          {streamName}
-                        </Link>
+                        <Link to={storeLink(`/streams/${encodeURIComponent(consumer.streamName)}`)}>{consumer.streamName}</Link>
+                      </td>
+                      <td className="right num nowrap">
+                        {consumer.position === null ? (
+                          '—'
+                        ) : (
+                          <>
+                            {formatNumber(consumer.position)}
+                            <span className="muted"> / {formatNumber(consumer.streamLength)}</span>
+                          </>
+                        )}
+                      </td>
+                      <td>
+                        <ConsumerProgress consumer={consumer} />
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <td colSpan={2}>
-                    <div className="data-foot">
-                      <span>
-                        Showing <strong>{start + 1}-{Math.min(end, consumers.length)}</strong> of{' '}
-                        {consumers.length}
-                      </span>
-                      <div className="button-row">
-                        <button disabled={!hasPrev} className="btn btn--ghost" onClick={prevPage}>
-                          Prev
-                        </button>
-                        <button disabled={!hasNext} className="btn btn--ghost" onClick={nextPage}>
-                          Next
-                        </button>
-                      </div>
-                    </div>
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {(prevPage || nextPage) && (
+              <Pager prev={prevPage} next={nextPage}>
+                Consumers <strong className="num">{start + 1}–{end}</strong> of {formatNumber(consumers.length)}
+              </Pager>
+            )}
+          </>
+        )}
       </section>
-    </div>
+    </>
   );
 }

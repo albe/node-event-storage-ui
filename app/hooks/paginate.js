@@ -1,33 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 
+const PAGE_SIZE = 25;
+
+/**
+ * Pages through a list of the given length on the client.
+ * The page is kept within bounds when the list shrinks, e.g. because it is filtered.
+ */
 export default function usePagination(length) {
-  const [page, setPage] = useState({ start: 0, size: 10 });
+  const [requestedStart, setStart] = useState(0);
+  const lastStart = length > 0 ? Math.floor((length - 1) / PAGE_SIZE) * PAGE_SIZE : 0;
+  const start = Math.min(requestedStart, lastStart);
+  const end = Math.min(start + PAGE_SIZE, length);
 
-  // Keep the current page within bounds when the number of items shrinks.
-  useEffect(() => {
-    const maxStart = length <= 0 ? 0 : Math.floor((length - 1) / page.size) * page.size;
-    if (page.start > maxStart) {
-      setPage((current) => ({ ...current, start: maxStart }));
-    }
-  }, [length, page.start, page.size]);
-
-  const nextPage = useCallback(
-    () => setPage((current) => ({ ...current, start: current.start + current.size })),
-    []
-  );
-  const prevPage = useCallback(
-    () =>
-      setPage((current) => ({
-        ...current,
-        start: Math.max(0, current.start - current.size)
-      })),
-    []
-  );
-  const setPageSize = useCallback(
-    (size) => setPage((current) => ({ ...current, size })),
-    []
-  );
-  const hasNext = page.start + page.size < length;
-  const hasPrev = page.start > 0;
-  return [page.start, page.start + page.size, nextPage, prevPage, hasNext, hasPrev, setPageSize];
+  return {
+    start,
+    end,
+    prevPage: start > 0 ? () => setStart(start - PAGE_SIZE) : null,
+    nextPage: end < length ? () => setStart(end) : null
+  };
 }

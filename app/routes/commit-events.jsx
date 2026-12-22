@@ -1,17 +1,22 @@
-import { useState, useCallback } from 'react';
-import { data } from 'react-router';
-import { useLoaderData, useActionData, useNavigation, useSearchParams } from 'react-router';
-import { Form } from 'react-router';
-import { getStoreLockStatus, commitToEventStore } from '../../eventstore';
+import { useEffect, useState } from 'react';
+import { Form, Link, data, useActionData, useLoaderData, useNavigation, useSearchParams } from 'react-router';
+import { ChevronRight } from 'lucide-react';
+import getEventStore, { getStoreLockStatus, commitToEventStore } from '../../eventstore';
+import Alert from '../components/alert';
 import Json from '../components/json';
+import PageHeader from '../components/page-header';
+import useStoreLink from '../hooks/store';
+import { pluralize } from '../../helpers/format';
 
-export const meta = () => [{ title: 'event-storage: Commit Events' }];
+export const meta = () => [{ title: 'Commit events · event-storage' }];
 
 export async function loader({ request }) {
-  const url = new URL(request.url);
-  const storeNameOverride = url.searchParams.get('store') || undefined;
-  const storeLocked = getStoreLockStatus(storeNameOverride);
-  return { storeLocked, storeNameOverride: storeNameOverride || null };
+  const storeNameOverride = new URL(request.url).searchParams.get('store') || undefined;
+  if (getStoreLockStatus(storeNameOverride)) {
+    return { storeLocked: true, streamNames: [] };
+  }
+  const { eventstore } = await getEventStore({ readOnly: true }, storeNameOverride);
+  return { storeLocked: false, streamNames: Object.keys(eventstore.streams).filter((name) => name !== '_all').sort() };
 }
 
 export async function action({ request }) {
@@ -54,255 +59,188 @@ export async function action({ request }) {
   }
 }
 
-function tryParseJson(str) {
-  if (!str || !str.trim()) return { value: null, error: null, empty: true };
+function tryParseJson(text) {
+  if (!text.trim()) {
+    return { value: null, error: null, empty: true };
+  }
   try {
-    return { value: JSON.parse(str), error: null, empty: false };
-  } catch (e) {
-    return { value: null, error: e.message, empty: false };
+    return { value: JSON.parse(text), error: null, empty: false };
+  } catch (error) {
+    return { value: null, error: error.message, empty: false };
   }
 }
 
-function shouldShowPreview(result) {
-  return !result.empty && !result.error && result.value !== null;
+function JsonField({ id, label, hint, rows, placeholder, value, result, onChange }) {
+  return (
+    <div className="field">
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <label htmlFor={id} className="label">
+          {label} <span className="hint">{hint}</span>
+        </label>
+        <button
+          type="button"
+          className="btn btn--quiet btn--sm"
+          disabled={result.empty || result.error !== null}
+          onClick={() => onChange(JSON.stringify(result.value, null, 2))}
+        >
+          Format
+        </button>
+      </div>
+      <textarea
+        id={id}
+        name={id}
+        className="textarea"
+        rows={rows}
+        placeholder={placeholder}
+        spellCheck={false}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={result.error !== null}
+        aria-describedby={`${id}-error`}
+      />
+      <span id={`${id}-error`} className="error-text">
+        {result.error && `Syntax error: ${result.error}`}
+      </span>
+    </div>
+  );
 }
 
-function isFormValid(streamName, eventsResult) {
-  return !!streamName.trim() && !eventsResult.error && !eventsResult.empty;
-}
-
-export default function WriteEvents() {
-  const { storeLocked, storeNameOverride } = useLoaderData();
+export default function CommitEvents() {
+  const { storeLocked, streamNames } = useLoaderData();
   const actionData = useActionData();
   const navigation = useNavigation();
   const [searchParams] = useSearchParams();
+  const storeLink = useStoreLink();
   const isSubmitting = navigation.state === 'submitting';
 
-  const [streamName, setStreamName] = useState('');
+  const [streamName, setStreamName] = useState(searchParams.get('stream') ?? '');
   const [eventsText, setEventsText] = useState('');
   const [metadataText, setMetadataText] = useState('');
   const [metadataExpanded, setMetadataExpanded] = useState(false);
 
+  // Leaving committed events in the form invites to commit them twice.
+  useEffect(() => {
+    if (actionData?.success) {
+      setEventsText('');
+    }
+  }, [actionData]);
+
   const eventsResult = tryParseJson(eventsText);
   const metadataResult = tryParseJson(metadataText);
-
-  const handleStreamNameChange = useCallback((e) => setStreamName(e.target.value), []);
-  const handleEventsChange = useCallback((e) => setEventsText(e.target.value), []);
-  const handleMetadataChange = useCallback((e) => setMetadataText(e.target.value), []);
-
-  const storeName = storeNameOverride || searchParams.get('store') || 'eventstore';
+  const isValid = streamName.trim() && !eventsResult.empty && !eventsResult.error && !metadataResult.error;
+  const eventCount = Array.isArray(eventsResult.value) ? eventsResult.value.length : 1;
 
   if (storeLocked) {
     return (
-      <div className="page-stack">
-        <section className="page-hero hero">
-          <div className="hero-text">
-            <div className="page-eyebrow eyebrow">Committer</div>
-            <h2 className="page-title hero-title">Commit Events ({storeName})</h2>
-            <p className="page-subtitle hero-sub">
-              Committing is disabled while this store is locked by an external process.
-            </p>
-          </div>
-          <div className="page-actions hero-actions">
-            <span className="page-pill">
-              <i className="material-icons">lock</i>
-              Locked
-            </span>
-          </div>
-        </section>
-
-        <section className="admin-panel card">
-          <div className="admin-panel__body card-body card-body--panel">
-            <div className="status-banner" role="alert">
-              <span className="status-banner__icon">❗</span>
-              <div className="status-banner__text">
-                This Eventstore is currently locked by an external process. Committing is not possible while the
-                store is locked.
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
+      <>
+        <PageHeader title="Commit events" />
+        <Alert kind="warning">
+          This store is locked by an external process. Events can be committed here once that process releases the lock.
+        </Alert>
+      </>
     );
   }
 
   return (
-    <div className="page-stack">
-      <section className="page-hero hero">
-        <div className="hero-text">
-          <div className="page-eyebrow eyebrow">Committer</div>
-          <h2 className="page-title hero-title">Commit Events ({storeName})</h2>
-          <p className="page-subtitle hero-sub">
-            Compose new event payloads, preview parsed JSON, and optionally attach metadata before committing.
-          </p>
-        </div>
-      </section>
+    <>
+      <PageHeader title="Commit events">Appends events to a stream. Committed events can not be changed.</PageHeader>
 
-      {(actionData?.success || actionData?.error) && (
-        <section className="admin-panel card">
-          <div className="admin-panel__body card-body card-body--panel">
-            {actionData?.success && (
-              <div className="alert success" role="alert">
-                ✅ Events committed successfully to stream &quot;{actionData.streamName}&quot;.
-              </div>
-            )}
-            {actionData?.error && (
-              <div className="alert danger" role="alert">
-                ❌ {actionData.error}
-              </div>
-            )}
-          </div>
-        </section>
+      {actionData?.success && (
+        <Alert kind="success">
+          Events committed successfully to stream &quot;{actionData.streamName}&quot;.{' '}
+          <Link to={storeLink(`/streams/${encodeURIComponent(actionData.streamName)}`)}>View stream</Link>
+        </Alert>
       )}
+      {actionData?.error && <Alert kind="danger">{actionData.error}</Alert>}
 
-      <Form method="post" className="page-stack">
-        <section className="panel-grid panel-grid--halves">
-          <section className="admin-panel card">
-            <div className="admin-panel__header card-head">
-              <div className="card-title-wrap">
-                <div className="panel-eyebrow eyebrow">Compose</div>
-                <h3 className="panel-title card-title">Event payload</h3>
-              </div>
+      <Form method="post" className="grid-2">
+        <section className="card">
+          <div className="card__body stack">
+            <div className="field">
+              <label htmlFor="streamName">Stream</label>
+              <input
+                id="streamName"
+                name="streamName"
+                type="text"
+                className="input"
+                list="streamNames"
+                placeholder="An existing or a new stream"
+                autoComplete="off"
+                value={streamName}
+                onChange={(event) => setStreamName(event.target.value)}
+                required
+              />
+              <datalist id="streamNames">
+                {streamNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
             </div>
-            <div className="admin-panel__body card-body card-body--panel">
-              <div className="form-stack">
-                <div className="form-group field">
-                  <label htmlFor="streamName" className="field-label">
-                    Stream Name
-                  </label>
-                  <input
-                    id="streamName"
-                    name="streamName"
-                    type="text"
-                    className="input"
-                    placeholder="e.g. users or orders-2024"
-                    value={streamName}
-                    onChange={handleStreamNameChange}
-                    required
-                  />
-                </div>
-                <div className="form-group field">
-                  <label htmlFor="events" className="field-label">
-                    Events <small className="text-muted">(JSON object or array of objects)</small>
-                  </label>
-                  <textarea
-                    id="events"
-                    name="events"
-                    className="textarea text-mono"
-                    rows={14}
-                    placeholder={'[\n  { "type": "MyEvent", "data": "value" }\n]'}
-                    value={eventsText}
-                    onChange={handleEventsChange}
-                  />
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section className="admin-panel card">
-            <div className="admin-panel__header card-head">
-              <div className="card-title-wrap">
-                <div className="panel-eyebrow eyebrow">Preview</div>
-                <h3 className="panel-title card-title">Parsed events</h3>
-              </div>
-            </div>
-            <div className="admin-panel__body card-body card-body--panel">
-              <div className="json-surface">
-                {eventsResult.empty && <span className="text-muted">Enter JSON above to see a preview.</span>}
-                {!eventsResult.empty && eventsResult.error && (
-                  <span className="text-danger">Syntax error: {eventsResult.error}</span>
-                )}
-                {shouldShowPreview(eventsResult) && <Json data={eventsResult.value} collapsed={false} />}
-              </div>
-            </div>
-          </section>
-        </section>
-
-        <section className="admin-panel card">
-          <div className="admin-panel__header card-head">
-            <div className="card-title-wrap">
-              <div className="panel-eyebrow eyebrow">Optional</div>
-              <h3 className="panel-title card-title">Event Metadata</h3>
-            </div>
-            <div className="admin-panel__toolbar">
+            <JsonField
+              id="events"
+              label="Events"
+              hint="JSON object or array of objects"
+              rows={12}
+              placeholder={'[\n  { "type": "OrderPlaced", "orderId": "abc-123" }\n]'}
+              value={eventsText}
+              result={eventsResult}
+              onChange={setEventsText}
+            />
+            <div className="stack" style={{ gap: 8 }}>
               <button
                 type="button"
-                className="btn btn--ghost btn--sm"
-                onClick={() => setMetadataExpanded((v) => !v)}
+                className="tree-toggle"
                 aria-expanded={metadataExpanded}
+                aria-controls="metadata-section"
+                onClick={() => setMetadataExpanded((expanded) => !expanded)}
               >
-                <i className="material-icons button-icon-inline">
-                  {metadataExpanded ? 'expand_less' : 'expand_more'}
-                </i>{' '}
-                {metadataExpanded ? 'Hide' : 'Show'} Event Metadata (optional)
+                <ChevronRight size={16} className={`chevron${metadataExpanded ? ' chevron--open' : ''}`} aria-hidden="true" />
+                Metadata <span className="hint">optional, added to every event</span>
               </button>
-            </div>
-          </div>
-          {metadataExpanded && (
-            <div className="admin-panel__body card-body card-body--panel">
-              <div className="panel-grid panel-grid--halves">
-                <div className="form-group field">
-                  <label htmlFor="metadata" className="field-label">
-                    Metadata <small className="text-muted">(JSON object, optional)</small>
-                  </label>
-                  <textarea
-                    id="metadata"
-                    name="metadata"
-                    className="textarea text-mono"
-                    rows={8}
-                    placeholder={'{\n  "correlationId": "abc123"\n}'}
-                    value={metadataText}
-                    onChange={handleMetadataChange}
-                  />
-                </div>
-                <div className="field">
-                  <label className="field-label">
-                    Metadata Preview
-                  </label>
-                  <div className="json-surface json-surface--short">
-                    {metadataResult.empty && (
-                      <span className="text-muted">Enter JSON above to see a preview.</span>
-                    )}
-                    {!metadataResult.empty && metadataResult.error && (
-                      <span className="text-danger">Syntax error: {metadataResult.error}</span>
-                    )}
-                    {shouldShowPreview(metadataResult) && (
-                      <Json data={metadataResult.value} collapsed={false} />
-                    )}
-                  </div>
-                </div>
+              <div id="metadata-section" hidden={!metadataExpanded}>
+                <JsonField
+                  id="metadata"
+                  label="Metadata"
+                  hint="JSON object"
+                  rows={5}
+                  placeholder={'{\n  "correlationId": "abc123"\n}'}
+                  value={metadataText}
+                  result={metadataResult}
+                  onChange={setMetadataText}
+                />
               </div>
             </div>
-          )}
-        </section>
-
-        <section className="admin-panel card">
-          <div className="admin-panel__footer">
-            <div className="progress-note">Validate the JSON preview before committing new events.</div>
-              <button
-                type="submit"
-                className="btn btn--primary"
-                disabled={isSubmitting || !isFormValid(streamName, eventsResult)}
-              >
-              {isSubmitting ? (
-                <>
-                  <i className="material-icons button-icon-inline">
-                    hourglass_empty
-                  </i>{' '}
-                  Committing…
-                </>
-              ) : (
-                <>
-                  <i className="material-icons button-icon-inline">
-                    save
-                  </i>{' '}
-                  Commit
-                </>
-              )}
+          </div>
+          <div className="card__foot">
+            <span>{metadataResult.error && !metadataExpanded && <span className="error-text">The metadata is not valid JSON.</span>}</span>
+            <button type="submit" className="btn btn--primary" disabled={isSubmitting || !isValid}>
+              {isSubmitting ? 'Committing…' : isValid ? `Commit ${pluralize(eventCount, 'event')}` : 'Commit events'}
             </button>
           </div>
         </section>
+
+        <section className="card sticky">
+          <div className="card__head">
+            <h2>Preview</h2>
+          </div>
+          <div className="card__body stack">
+            {eventsResult.value === null ? (
+              <div className="empty">
+                <strong>{eventsResult.error ? 'Not valid JSON yet' : 'Nothing to preview'}</strong>
+                <span>The events show up here as they will be stored.</span>
+              </div>
+            ) : (
+              <Json data={eventsResult.value} />
+            )}
+            {metadataResult.value !== null && (
+              <div>
+                <h3>Metadata</h3>
+                <Json data={metadataResult.value} />
+              </div>
+            )}
+          </div>
+        </section>
       </Form>
-    </div>
+    </>
   );
 }

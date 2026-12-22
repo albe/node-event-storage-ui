@@ -1,34 +1,25 @@
 import { data } from 'react-router';
 import { Form, Link, useActionData, useFetcher, useLoaderData, useNavigation } from 'react-router';
 import { useEffect, useMemo, useState } from 'react';
+import { Play } from 'lucide-react';
 import getEventStore from '../../eventstore';
 import { createConsumer, previewConsumerState } from '../consumers.server';
+import Alert from '../components/alert';
 import Json from '../components/json';
+import PageHeader from '../components/page-header';
+import useStoreLink from '../hooks/store';
 
 const defaultConsumerLogic =
   '(event, state, setState) => {\n  setState({ ...state, count: (state.count || 0) + 1 });\n}';
 
-export const meta = () => [{ title: 'event-storage: Create Consumer' }];
+export const meta = () => [{ title: 'Create consumer · event-storage' }];
 
 export async function loader({ request }) {
   const url = new URL(request.url);
   const storeNameOverride = url.searchParams.get('store') || undefined;
-  const storeSearch = storeNameOverride ? `?store=${encodeURIComponent(storeNameOverride)}` : '';
   const { eventstore } = await getEventStore({ readOnly: true }, storeNameOverride);
 
-  return {
-    storeSearch,
-    streamNames: Object.keys(eventstore.streams).sort(),
-    registeredConsumerCount: await new Promise((resolve, reject) => {
-      eventstore.scanConsumers((err, consumers) => {
-        if (err) {
-          reject(err);
-          return;
-        }
-        resolve(consumers.length);
-      });
-    })
-  };
+  return { streamNames: Object.keys(eventstore.streams).sort() };
 }
 
 function tryParseInitialState(initialStateText) {
@@ -53,7 +44,6 @@ function tryParseInitialState(initialStateText) {
 export async function action({ request }) {
   const url = new URL(request.url);
   const storeNameOverride = url.searchParams.get('store') || undefined;
-  const storeSearch = storeNameOverride ? `?store=${encodeURIComponent(storeNameOverride)}` : '';
   const formData = await request.formData();
   const intent = formData.get('intent');
   const streamName = String(formData.get('streamName') || '').trim();
@@ -80,9 +70,7 @@ export async function action({ request }) {
       return {
         intent,
         success: true,
-        storeSearch,
-        consumerIdentifier: result.consumerIdentifier,
-        consumerDetailPath: `/consumers/${encodeURIComponent(result.consumerIdentifier)}${storeSearch}`
+        consumerIdentifier: result.consumerIdentifier
       };
     }
 
@@ -99,7 +87,8 @@ export async function action({ request }) {
 }
 
 export default function CreateConsumer() {
-  const { streamNames, registeredConsumerCount, storeSearch } = useLoaderData();
+  const { streamNames } = useLoaderData();
+  const storeLink = useStoreLink();
   const actionData = useActionData();
   const previewFetcher = useFetcher();
   const navigation = useNavigation();
@@ -143,178 +132,135 @@ export default function CreateConsumer() {
     }
   }, [initialState]);
 
-  const canPreview = useMemo(
-    () => streamNames.includes(streamName) && !!consumerLogic.trim() && initialStateValidation.isValid,
-    [streamNames, streamName, consumerLogic, initialStateValidation.isValid]
-  );
-
-  const canCreate = useMemo(() => canPreview && !!consumerName.trim(), [canPreview, consumerName]);
+  const canPreview = streamNames.includes(streamName) && !!consumerLogic.trim() && initialStateValidation.isValid;
+  const canCreate = canPreview && !!consumerName.trim();
 
   return (
-    <div className="page-stack">
-      <section className="page-hero hero">
-        <div className="hero-text">
-          <div className="page-eyebrow eyebrow">Consumers</div>
-          <h2 className="page-title hero-title">Create Consumer</h2>
-          <p className="page-subtitle hero-sub">
-            Create projection consumers and preview their derived state before saving.
-          </p>
-        </div>
-        <div className="page-actions hero-actions">
-          <span className="page-pill">
-            <i className="material-icons">sync_alt</i>
-            {registeredConsumerCount} registered
-          </span>
-          <span className="page-pill">
-            <i className="material-icons">view_stream</i>
-            {streamNames.length} streams available
-          </span>
-          <Link to={`/consumers${storeSearch}`} className="btn btn--ghost">
-            Consumer Browser
-          </Link>
-        </div>
-      </section>
+    <>
+      <PageHeader title="Create consumer" parent={{ to: storeLink('/consumers'), label: 'Consumers' }}>
+        A consumer follows a stream and derives a state from its events.
+      </PageHeader>
 
-      {(isCreateSuccess || createError) && (
-        <section className="admin-panel card">
-          <div className="admin-panel__body card-body card-body--panel">
-            {isCreateSuccess && (
-              <div className="alert success" role="alert">
-                ✅ Consumer &quot;{actionData.consumerIdentifier}&quot; created.{' '}
-                <Link to={actionData.consumerDetailPath}>Open details</Link>
-              </div>
-            )}
-            {createError && (
-              <div className="alert danger" role="alert">
-                ❌ {createError}
-              </div>
-            )}
-          </div>
-        </section>
+      {isCreateSuccess && (
+        <Alert kind="success">
+          Consumer &quot;{actionData.consumerIdentifier}&quot; created.{' '}
+          <Link to={storeLink(`/consumers/${encodeURIComponent(actionData.consumerIdentifier)}`)}>Open consumer</Link>
+        </Alert>
       )}
+      {createError && <Alert kind="danger">{createError}</Alert>}
 
-      <section className="panel-grid panel-grid--halves">
-        <section className="admin-panel card">
-          <div className="admin-panel__header card-head">
-            <div className="card-title-wrap">
-              <div className="panel-eyebrow eyebrow">Create</div>
-              <h3 className="panel-title card-title">Add Consumer</h3>
+      <div className="grid-2">
+        <section className="card">
+          <div className="card__body stack">
+            <div className="field">
+              <label htmlFor="streamName">Stream</label>
+              <select
+                id="streamName"
+                name="streamName"
+                className="select"
+                value={streamName}
+                onChange={(e) => setStreamName(e.target.value)}
+              >
+                {streamNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="consumerName">Name</label>
+              <input
+                id="consumerName"
+                name="consumerName"
+                type="text"
+                className="input"
+                value={consumerName}
+                onChange={(e) => setConsumerName(e.target.value)}
+                placeholder="e.g. active-users"
+                autoComplete="off"
+                aria-describedby="consumerName-hint"
+              />
+              <span id="consumerName-hint" className="hint">
+                Only needed to create the consumer, not for the preview.
+              </span>
+            </div>
+            <div className="field">
+              <label htmlFor="consumerLogic">Event handler (JavaScript function)</label>
+              <textarea
+                id="consumerLogic"
+                name="consumerLogic"
+                className="textarea"
+                rows={10}
+                spellCheck={false}
+                value={consumerLogic}
+                placeholder={defaultConsumerLogic}
+                onChange={(e) => setConsumerLogic(e.target.value)}
+                aria-describedby="consumerLogic-hint"
+              />
+              <span id="consumerLogic-hint" className="hint">
+                Runs once per event. The event has a <code>payload</code>, <code>metadata</code> and <code>stream</code>.
+              </span>
+            </div>
+            <div className="field">
+              <label htmlFor="initialState">Initial state (JSON object)</label>
+              <textarea
+                id="initialState"
+                name="initialState"
+                className="textarea"
+                rows={3}
+                spellCheck={false}
+                value={initialState}
+                placeholder="{}"
+                onChange={(e) => setInitialState(e.target.value)}
+                aria-invalid={!initialStateValidation.isValid}
+                aria-describedby="initialState-error"
+              />
+              <span id="initialState-error" className="error-text">
+                {initialStateValidation.error}
+              </span>
             </div>
           </div>
-          <div className="admin-panel__body card-body card-body--panel">
-            <div className="form-stack">
-              <div className="form-group field">
-                <label htmlFor="streamName" className="field-label">
-                  Stream Name
-                </label>
-                <select
-                  id="streamName"
-                  name="streamName"
-                  className="select"
-                  value={streamName}
-                  onChange={(e) => setStreamName(e.target.value)}
-                >
-                  {streamNames.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="form-group field">
-                <label htmlFor="consumerName" className="field-label">
-                  Consumer Name
-                </label>
-                <input
-                  id="consumerName"
-                  name="consumerName"
-                  type="text"
-                  className="input"
-                  value={consumerName}
-                  onChange={(e) => setConsumerName(e.target.value)}
-                  placeholder="e.g. myConsumer"
-                />
-                <small className="field-help">Optional for preview. Required to create a consumer.</small>
-              </div>
-              <div className="form-group field">
-                <label htmlFor="consumerLogic" className="field-label">
-                  Consumer Logic (JavaScript function)
-                </label>
-                <textarea
-                  id="consumerLogic"
-                  name="consumerLogic"
-                  className="textarea text-mono"
-                  rows={10}
-                  value={consumerLogic}
-                  placeholder={defaultConsumerLogic}
-                  onChange={(e) => setConsumerLogic(e.target.value)}
-                />
-              </div>
-              <div className="form-group field">
-                <label htmlFor="initialState" className="field-label">
-                  Initial State (JSON object)
-                </label>
-                <textarea
-                  id="initialState"
-                  name="initialState"
-                  className="textarea text-mono"
-                  rows={4}
-                  value={initialState}
-                  placeholder="{}"
-                  onChange={(e) => setInitialState(e.target.value)}
-                />
-                {!initialStateValidation.isValid && (
-                  <small className="field-error">{initialStateValidation.error}</small>
-                )}
-              </div>
-              <div className="form-actions">
-                <previewFetcher.Form method="post">
-                  <input type="hidden" name="intent" value="preview" />
-                  <input type="hidden" name="streamName" value={streamName} />
-                  <input type="hidden" name="consumerName" value={consumerName.trim() || 'preview-state'} />
-                  <input type="hidden" name="consumerLogic" value={consumerLogic} />
-                  <input type="hidden" name="initialState" value={initialState} />
-                  <button type="submit" className="btn btn--ghost" disabled={!canPreview || isPreviewing}>
-                    {isPreviewing ? 'Previewing…' : 'Preview'}
-                  </button>
-                </previewFetcher.Form>
-                <span className="spacer" />
-                <Form method="post">
-                  <input type="hidden" name="intent" value="create" />
-                  <input type="hidden" name="streamName" value={streamName} />
-                  <input type="hidden" name="consumerName" value={consumerName} />
-                  <input type="hidden" name="consumerLogic" value={consumerLogic} />
-                  <input type="hidden" name="initialState" value={initialState} />
-                  <button type="submit" className="btn btn--primary" disabled={!canCreate || isCreating}>
-                    {isCreating ? 'Creating…' : 'Create Consumer'}
-                  </button>
-                </Form>
-              </div>
-            </div>
+          <div className="card__foot">
+            <previewFetcher.Form method="post">
+              <input type="hidden" name="intent" value="preview" />
+              <input type="hidden" name="streamName" value={streamName} />
+              <input type="hidden" name="consumerName" value={consumerName.trim() || 'preview-state'} />
+              <input type="hidden" name="consumerLogic" value={consumerLogic} />
+              <input type="hidden" name="initialState" value={initialState} />
+              <button type="submit" className="btn" disabled={!canPreview || isPreviewing}>
+                <Play size={15} aria-hidden="true" /> {isPreviewing ? 'Running…' : 'Preview'}
+              </button>
+            </previewFetcher.Form>
+            <Form method="post">
+              <input type="hidden" name="intent" value="create" />
+              <input type="hidden" name="streamName" value={streamName} />
+              <input type="hidden" name="consumerName" value={consumerName} />
+              <input type="hidden" name="consumerLogic" value={consumerLogic} />
+              <input type="hidden" name="initialState" value={initialState} />
+              <button type="submit" className="btn btn--primary" disabled={!canCreate || isCreating}>
+                {isCreating ? 'Creating…' : 'Create consumer'}
+              </button>
+            </Form>
           </div>
         </section>
 
-        <section className="admin-panel card">
-          <div className="admin-panel__header card-head">
-            <div className="card-title-wrap">
-              <div className="panel-eyebrow eyebrow">Preview</div>
-              <h3 className="panel-title card-title">Preview State</h3>
-            </div>
+        <section className="card sticky" aria-live="polite">
+          <div className="card__head">
+            <h2>Resulting state</h2>
           </div>
-          <div className="admin-panel__body card-body card-body--panel">
-            <div className="json-surface">
-              {!previewError && previewState === null && (
-                <span className="text-muted">Run preview to evaluate consumer state.</span>
-              )}
-              {previewError && <span className="text-danger">❌ {previewError}</span>}
-              {!previewError && previewState !== null && <Json data={previewState} collapsed={false} />}
-            </div>
+          <div className="card__body">
+            {previewError && <Alert kind="danger">{previewError}</Alert>}
+            {!previewError && previewState === null && (
+              <div className="empty">
+                <strong>No preview yet</strong>
+                <span>The preview runs the handler over all events of the stream, without storing anything.</span>
+              </div>
+            )}
+            {!previewError && previewState !== null && <Json data={previewState} />}
           </div>
         </section>
-      </section>
-    </div>
+      </div>
+    </>
   );
 }
-
-
-
