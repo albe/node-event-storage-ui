@@ -1,64 +1,41 @@
 import Json from './json';
 
-function FunctionBlock({ value }) {
-  if (!value) {
-    return <div className="stream-info-panel__empty">n/a</div>;
-  }
+function InfoBlock({ label, children }) {
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      <h3>{label}</h3>
+      {children}
+    </div>
+  );
+}
 
-  return <pre className="stream-info-panel__code">{value}</pre>;
+function Value({ value }) {
+  if (value === null || value === undefined) {
+    return <span className="muted">None</span>;
+  }
+  return <div className="json-box">{typeof value === 'string' ? <pre>{value}</pre> : <Json data={value} />}</div>;
 }
 
 export default function StreamInfoPanel({ streamInfo }) {
-  const matcherIsFunctionExpression = typeof streamInfo.matcher === 'string';
-  const matcherIsJson = streamInfo.matcher !== null && typeof streamInfo.matcher === 'object';
-
-  function renderJson(data) {
-    if (data === null || data === undefined) {
-      return <div className="stream-info-panel__empty">n/a</div>;
-    }
-
-    return (
-      <div className="stream-info-panel__json">
-        <Json data={data} collapsed={1} />
-      </div>
-    );
-  }
+  const { matcher, indexMetadata, isWriteStream, partitionMetadata } = streamInfo;
 
   return (
-    <div className="stream-info-panel" role="region" aria-label="Expanded stream info">
-      <div className="row">
-        <div className="col-lg-7 col-md-12">
-          <section className="stream-info-panel__section">
-            <div className="stream-info-panel__label">Matcher</div>
-            {matcherIsJson ? (
-              renderJson(streamInfo.matcher)
-            ) : matcherIsFunctionExpression ? (
-              <FunctionBlock value={streamInfo.matcher} />
-            ) : (
-              <div className="stream-info-panel__empty">n/a</div>
-            )}
-          </section>
-        </div>
-        <div className="col-lg-5 col-md-12">
-          <section className="stream-info-panel__section">
-            <div className="stream-info-panel__label">Partition</div>
-            <div className="stream-info-panel__status">
-              <span className="stream-info-panel__status-label">Write stream</span>
-              <span
-                className={`tag ${streamInfo.isWriteStream ? 't-active' : 't-unavail'}`}
-              >
-                {streamInfo.isWriteStream ? 'Yes' : 'No'}
-              </span>
-            </div>
-            {streamInfo.isWriteStream && (
-              <>
-                <div className="stream-info-panel__sublabel">Metadata</div>
-                {renderJson(streamInfo.partitionMetadata)}
-              </>
-            )}
-          </section>
-        </div>
+    <section className="card" aria-label="Stream info">
+      <div className="card__head">
+        <h2>Stream info</h2>
+        <span className="badge">{isWriteStream ? 'Write stream' : 'Derived stream'}</span>
       </div>
-    </div>
+      <div className="card__body grid-3">
+        <InfoBlock label="Matcher">
+          <Value value={matcher} />
+        </InfoBlock>
+        <InfoBlock label="Index metadata">
+          <Value value={indexMetadata} />
+        </InfoBlock>
+        <InfoBlock label="Partition metadata">
+          <Value value={partitionMetadata} />
+        </InfoBlock>
+      </div>
+    </section>
   );
 }

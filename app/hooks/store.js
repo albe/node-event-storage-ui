@@ -1,11 +1,18 @@
+import { useCallback } from 'react';
 import { useSearchParams } from 'react-router';
 
 /**
- * Returns the query string that keeps the currently selected store (`?store=<name>`) when navigating,
- * or an empty string if no store is selected.
+ * Returns a function that builds a link which keeps the currently selected store (`?store=<name>`).
  */
-export default function useStoreSearch() {
+export default function useStoreLink() {
   const [searchParams] = useSearchParams();
-  const storeName = searchParams.get('store');
-  return storeName ? `?store=${encodeURIComponent(storeName)}` : '';
+  const store = searchParams.get('store');
+
+  return useCallback(
+    (path, params = {}) => {
+      const search = new URLSearchParams(store ? { store, ...params } : params).toString();
+      return search ? `${path}?${search}` : path;
+    },
+    [store]
+  );
 }

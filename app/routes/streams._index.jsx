@@ -1,13 +1,16 @@
 import fs from 'node:fs';
+import { useMemo, useState } from 'react';
 import { Link, useLoaderData } from 'react-router';
-import { useState } from 'react';
+import { ChevronRight, FileText, Folder, FolderOpen, Search } from 'lucide-react';
 import getEventStore from '../../eventstore';
 import DateFormat from '../components/date';
-import Json from '../components/json';
+import PageHeader from '../components/page-header';
+import Pager from '../components/pager';
 import usePagination from '../hooks/paginate';
-import useStoreSearch from '../hooks/store';
+import useStoreLink from '../hooks/store';
+import { formatNumber, pluralize } from '../../helpers/format';
 
-export const meta = () => [{ title: 'event-storage: Stream Browser' }];
+export const meta = () => [{ title: 'Streams · event-storage' }];
 
 export async function loader({ request }) {
   const url = new URL(request.url);
@@ -20,7 +23,6 @@ export async function loader({ request }) {
     return {
       name: streamName,
       length: stream.length,
-      metadata: stream.metadata,
       crtime
     };
   });
@@ -33,10 +35,7 @@ export async function loader({ request }) {
     return b.crtime - a.crtime;
   });
 
-  return {
-    storeName: eventstore.storeName,
-    streams
-  };
+  return { streams };
 }
 
 /** Separates flat streams (no '/') from hierarchical ones and builds a recursive tree for the latter. */
@@ -73,33 +72,46 @@ function buildStreamTree(streams) {
     node.children[last].stream = stream;
   }
 
-  return { topLevelEntries, treeRoot: root };
+  return topLevelEntries;
 }
 
-function countLeaves(node) {
-  let count = node.stream ? 1 : 0;
-  for (const child of Object.values(node.children)) count += countLeaves(child);
-  return count;
+function sumLeaves(node, valueOf) {
+  let sum = node.stream ? valueOf(node.stream) : 0;
+  for (const child of Object.values(node.children)) sum += sumLeaves(child, valueOf);
+  return sum;
 }
 
-function buildVisibleRows(topLevelEntries, expandedPaths) {
+function buildVisibleRows(topLevelEntries, isExpanded) {
   const rows = [];
 
   const addGroupRow = (segment, node, depth, path) => {
-    const isOpen = expandedPaths.has(path);
+    const isOpen = isExpanded(path);
     rows.push({
       kind: 'group',
       id: `group:${path}`,
       path,
       segment,
       depth,
-      node,
       isOpen,
-      leafCount: countLeaves(node),
+      streamCount: sumLeaves(node, () => 1),
+      eventCount: sumLeaves(node, (stream) => stream.length),
       counted: !isOpen
     });
 
     if (!isOpen) return;
+
+    // A stream can share its name with a group, e.g. `orders/eu` next to `orders/eu/2026`.
+    if (node.stream) {
+      rows.push({
+        kind: 'leaf',
+        id: `leaf:${node.stream.name}`,
+        path: `${path}/${segment}`,
+        segment,
+        depth: depth + 1,
+        stream: node.stream,
+        counted: true
+      });
+    }
 
     for (const [childSegment, childNode] of Object.entries(node.children)) {
       const childPath = `${path}/${childSegment}`;
@@ -165,150 +177,145 @@ function buildPagedRows(rows, start, end) {
   return rows.filter((row) => selectedIds.has(row.id) || (row.kind === 'group' && ancestorPaths.has(row.path)));
 }
 
-function renderRow(row, expandedPaths, onToggle, storeSearch) {
-  const indent = `calc(0.75rem + ${row.depth * 1.5}em)`;
-
-  if (row.kind === 'group') {
-    return (
-      <tr key={row.id} className="stream-cat-row" onClick={() => onToggle(row.path)}>
-        <td colSpan={4} className="stream-cat-cell" style={{ paddingLeft: indent }}>
-          <div className="stream-cat-inner">
-            <span className="stream-cat-toggle">
-              <i className="material-icons">{expandedPaths.has(row.path) ? 'folder_open' : 'folder'}</i>
-              <span className="stream-cat-label">{row.segment}</span>
-            </span>
-            <span className="tag t-primary">
-              {row.leafCount} stream{row.leafCount !== 1 ? 's' : ''}
-            </span>
-          </div>
-        </td>
-      </tr>
-    );
-  }
-
+function GroupRow({ row, onToggle }) {
+  const FolderIcon = row.isOpen ? FolderOpen : Folder;
   return (
-    <tr key={row.id} className="stream-leaf-row">
-      <td className="cell-name" style={{ paddingLeft: indent }}>
-        <Link to={`/streams/${encodeURIComponent(row.stream.name)}${storeSearch}`} title={row.stream.name}>
-          <i className="material-icons">receipt_long</i>
+    <tr className="is-clickable" onClick={() => onToggle(row.path)}>
+      <td style={{ paddingLeft: 16 + row.depth * 24 }}>
+        <button
+          type="button"
+          className="tree-toggle"
+          aria-expanded={row.isOpen}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle(row.path);
+          }}
+        >
+          <ChevronRight size={16} className={`chevron muted${row.isOpen ? ' chevron--open' : ''}`} aria-hidden="true" />
+          <FolderIcon size={16} className="muted" aria-hidden="true" />
           {row.segment}
-        </Link>
+          <span className="badge">{pluralize(row.streamCount, 'stream')}</span>
+        </button>
       </td>
-      <td>
-        <span className="cell-date">
-          <DateFormat value={row.stream.crtime} />
+      <td className="right num muted">{formatNumber(row.eventCount)}</td>
+      <td />
+      <td />
+    </tr>
+  );
+}
+
+function StreamRow({ row, storeLink }) {
+  const { name, length, crtime } = row.stream;
+  return (
+    <tr>
+      <td style={{ paddingLeft: 40 + row.depth * 24 }}>
+        <span className="tree-name">
+          <FileText size={16} aria-hidden="true" />
+          <Link to={storeLink(`/streams/${encodeURIComponent(name)}`)} title={name}>
+            {row.segment}
+          </Link>
         </span>
       </td>
-      <td>
-        <span className="tag t-info">{row.stream.length} events</span>
+      <td className="right num">{formatNumber(length)}</td>
+      <td className="num muted nowrap">
+        <DateFormat value={crtime} />
       </td>
-      <td className="cell-json">
-        <Json data={row.stream.metadata} collapsed={true} />
+      <td className="right">
+        {name !== '_all' && (
+          <Link to={storeLink('/query', { types: name })} aria-label={`Query ${name}`}>
+            Query
+          </Link>
+        )}
       </td>
     </tr>
   );
 }
 
 export default function StreamsIndex() {
-  const { storeName, streams } = useLoaderData();
-  const storeSearch = useStoreSearch();
-  const { topLevelEntries, treeRoot } = buildStreamTree(streams);
-  const topLevelGroupCount = Object.keys(treeRoot.children).length;
+  const { streams } = useLoaderData();
+  const storeLink = useStoreLink();
+  const [filter, setFilter] = useState('');
   const [expandedPaths, setExpandedPaths] = useState(() => new Set());
+  const needle = filter.trim().toLowerCase();
 
-  const togglePath = (path) => {
+  const rows = useMemo(() => {
+    const matching = needle ? streams.filter(({ name }) => name.toLowerCase().includes(needle)) : streams;
+    // Matches inside of a group must be visible, so filtering opens all groups.
+    return buildVisibleRows(buildStreamTree(matching), (path) => needle !== '' || expandedPaths.has(path));
+  }, [streams, needle, expandedPaths]);
+
+  const entryCount = rows.filter((row) => row.counted).length;
+  const { start, end, prevPage, nextPage } = usePagination(entryCount);
+
+  function togglePath(path) {
     setExpandedPaths((current) => {
       const next = new Set(current);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
+      if (!next.delete(path)) {
         next.add(path);
       }
       return next;
     });
-  };
-
-  const rows = buildVisibleRows(topLevelEntries, expandedPaths);
-  const countedEntriesTotal = rows.reduce((count, row) => count + (row.counted ? 1 : 0), 0);
-  const [start, end, nextPage, prevPage, hasNext, hasPrev] = usePagination(countedEntriesTotal);
-  const visibleEntries = buildPagedRows(rows, start, end);
-
-  const visibleStart = countedEntriesTotal === 0 ? 0 : Math.min(start + 1, countedEntriesTotal);
-  const visibleEnd = Math.min(end, countedEntriesTotal);
+  }
 
   return (
-    <div className="page-stack">
-      <section className="page-hero hero">
-        <div className="hero-text">
-          <div className="page-eyebrow eyebrow">Explorer</div>
-          <h2 className="page-title hero-title">Stream browser ({storeName})</h2>
-          <p className="page-subtitle hero-sub">
-            Inspect streams, creation dates, event counts, and index metadata in a cleaner table layout.
-          </p>
-        </div>
-        <div className="page-actions hero-actions">
-          <span className="page-pill">
-            <i className="material-icons">table_rows</i>
-            {streams.length} total streams
-          </span>
-          {topLevelGroupCount > 0 && (
-            <span className="page-pill">
-              <i className="material-icons">account_tree</i>
-              {topLevelGroupCount} top-level groups
-            </span>
-          )}
-          <span className="page-pill">
-            <i className="material-icons">layers</i>
-            {visibleStart}-{visibleEnd} paged items
-          </span>
-        </div>
-      </section>
+    <>
+      <PageHeader title="Streams">{pluralize(streams.length, 'stream')} in this store</PageHeader>
 
-      <section className="admin-panel card">
-        <div className="admin-panel__header card-head">
-          <div className="card-title-wrap">
-            <div className="panel-eyebrow eyebrow">Catalog</div>
-            <h3 className="panel-title card-title">Available streams</h3>
-          </div>
-          <span className="tag t-primary">{streams.length} records</span>
-        </div>
-        <div className="admin-panel__body admin-panel__body--compact">
-          <div className="admin-table-wrap table-scroll">
-            <table className="table table-hover admin-table data-table">
-              <thead>
-                <tr>
-                  <th style={{ width: '30%' }}>Stream name</th>
-                  <th style={{ width: '15%' }}>Created at</th>
-                  <th style={{ width: '10%' }}>Events</th>
-                  <th>Metadata</th>
-                </tr>
-              </thead>
-               <tbody>
-                 {visibleEntries.map((row) => renderRow(row, expandedPaths, togglePath, storeSearch))}
-               </tbody>
-              <tfoot>
-                <tr>
-                  <td colSpan={4}>
-                    <div className="data-foot">
-                      <span>
-                        Showing <strong>{visibleStart}-{visibleEnd}</strong> of {streams.length} streams
-                      </span>
-                      <div className="button-row">
-                        <button disabled={!hasPrev} className="btn btn--soft-primary" onClick={prevPage}>
-                          Prev
-                        </button>
-                        <button disabled={!hasNext} className="btn btn--soft-primary" onClick={nextPage}>
-                          Next
-                        </button>
-                      </div>
-                    </div>
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
+      <section className="card">
+        <div className="card__head">
+          <div className="input-icon" style={{ flex: '0 1 360px' }}>
+            <Search size={16} aria-hidden="true" />
+            <input
+              type="search"
+              className="input"
+              placeholder="Filter by name"
+              aria-label="Filter streams by name"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
           </div>
         </div>
+        {entryCount === 0 ? (
+          <div className="empty">
+            <strong>No matching streams</strong>
+            <span>No stream name contains “{filter.trim()}”.</span>
+            <button type="button" className="btn" onClick={() => setFilter('')}>
+              Clear filter
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th style={{ width: '50%' }}>Name</th>
+                    <th className="right">Events</th>
+                    <th>Created</th>
+                    <th>
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {buildPagedRows(rows, start, end).map((row) =>
+                    row.kind === 'group' ? (
+                      <GroupRow key={row.id} row={row} onToggle={togglePath} />
+                    ) : (
+                      <StreamRow key={row.id} row={row} storeLink={storeLink} />
+                    )
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {(prevPage || nextPage) && (
+              <Pager prev={prevPage} next={nextPage}>
+                Entries <strong className="num">{start + 1}–{end}</strong> of {formatNumber(entryCount)}
+              </Pager>
+            )}
+          </>
+        )}
       </section>
-    </div>
+    </>
   );
 }

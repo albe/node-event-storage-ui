@@ -1,7 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import EventStore from 'event-storage';
-import addStorageStats from './projections/StorageStats.js';
 import { readConfigFile, resolveConfigPath } from './config.js';
 
 const configPath = resolveConfigPath({ importMetaUrl: import.meta.url });
@@ -106,6 +105,13 @@ function resolveStoreLockPath(config, storeNameOverride) {
   return path.resolve(options.storageDirectory, `${storeName}.lock`);
 }
 
+/**
+ * Returns the name of the store that is opened for the given override, or for the configuration without one.
+ */
+export function getActiveStoreName(storeNameOverride) {
+  return resolveStoreName(readConfig(), storeNameOverride);
+}
+
 export function getStoreLockStatus(storeNameOverride) {
   const config = readConfig();
   return fs.existsSync(resolveStoreLockPath(config, storeNameOverride));
@@ -122,7 +128,6 @@ export async function commitToEventStore(streamName, events, metadata, storeName
   const config = readConfig();
   const storeName = resolveStoreName(config, storeNameOverride);
   // Write stores are always created fresh and never cached.
-  // addStorageStats (consumer registration) is intentionally omitted here.
   const options = resolveStoreOptions(config, { readOnly: false }, storeName);
 
   return new Promise((resolve, reject) => {
@@ -177,7 +182,7 @@ export default async function getEventStore(options, storeNameOverride) {
   const storePromise = initEventStore(storeName, options).then(
     () => new Promise((resolve) => {
       const eventstore = new EventStore(storeName, options);
-      eventstore.on('ready', () => addStorageStats(eventstore).then(resolve));
+      eventstore.on('ready', () => resolve({ eventstore }));
     })
   );
   readOnlyStoreCache.set(cacheKey, storePromise);

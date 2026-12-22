@@ -65,7 +65,6 @@ jobs:
             "package/eventstore.js"
             "package/eventstore.config.json"
             "package/app/root.jsx"
-            "package/projections/StorageStats.js"
             "package/helpers/format.js"
           )
           for f in "${REQUIRED[@]}"; do

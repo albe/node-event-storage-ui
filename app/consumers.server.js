@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
 import getEventStore from '../eventstore';
@@ -197,4 +199,55 @@ export async function createConsumer(
   } finally {
     eventstore.close();
   }
+}
+
+/**
+ * Reads the persisted position (32 bit little endian) and state (JSON) of a consumer.
+ *
+ * Creating a Consumer for this would clean up its temporary files, which can belong to a write in progress when
+ * the consumer runs in another process.
+ */
+async function readConsumerFile(eventstore, name) {
+  const { indexDirectory, storageFile } = eventstore.storage;
+  const content = await fs.readFile(path.join(indexDirectory, 'consumers', `${storageFile}.${name}`));
+  return { position: content.readUInt32LE(0), state: JSON.parse(content.toString('utf8', 4)) };
+}
+
+function scanConsumers(eventstore) {
+  return new Promise((resolve, reject) => {
+    eventstore.scanConsumers((error, consumers) => (error ? reject(error) : resolve(consumers)));
+  });
+}
+
+async function loadConsumer(eventstore, { name, stream, identifier }) {
+  const { position, state } = await readConsumerFile(eventstore, name);
+  return { name, streamName: stream, consumerName: identifier, position, state, streamLength: eventstore.streams[stream]?.index.length ?? 0 };
+}
+
+/**
+ * Lists all consumers of a store with their position. The position is null if the consumer can not be read.
+ */
+export async function listConsumers(storeName) {
+  const { eventstore } = await getEventStore({ readOnly: true }, storeName);
+  const consumers = await scanConsumers(eventstore);
+  const loaded = await Promise.all(
+    consumers.map(async (consumer) => {
+      try {
+        const { state, ...summary } = await loadConsumer(eventstore, consumer);
+        return summary;
+      } catch {
+        return { name: consumer.name, streamName: consumer.stream, consumerName: consumer.identifier, position: null, streamLength: 0 };
+      }
+    })
+  );
+  return loaded.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Returns a single consumer including its state, or null if it does not exist.
+ */
+export async function getConsumerDetails(name, storeName) {
+  const { eventstore } = await getEventStore({ readOnly: true }, storeName);
+  const consumer = (await scanConsumers(eventstore)).find((candidate) => candidate.name === name);
+  return consumer ? loadConsumer(eventstore, consumer) : null;
 }

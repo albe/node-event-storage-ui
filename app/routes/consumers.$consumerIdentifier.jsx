@@ -1,116 +1,61 @@
-import { useLoaderData } from 'react-router';
-import getEventStore from '../../eventstore';
+import { Link, data, useLoaderData } from 'react-router';
+import { getConsumerDetails } from '../consumers.server';
 import Json from '../components/json';
+import Meter from '../components/meter';
+import PageHeader from '../components/page-header';
+import useStoreLink from '../hooks/store';
+import { formatNumber } from '../../helpers/format';
 
-export const meta = ({ params }) => [
-  { title: `event-storage: Consumer ${params.consumerIdentifier}` }
-];
-
-function parseStreamFromIndexName(indexName) {
-  if (indexName === '_all') {
-    return '_all';
-  }
-  if (indexName.startsWith('stream-')) {
-    return indexName.slice(7);
-  }
-  return indexName;
-}
-
-function parseConsumerRouteIdentifier(consumerIdentifier) {
-  const splitIndex = consumerIdentifier.lastIndexOf('.');
-  if (splitIndex < 0) {
-    return { indexName: consumerIdentifier, consumerName: consumerIdentifier };
-  }
-  const indexName = consumerIdentifier.slice(0, splitIndex);
-  const consumerName = consumerIdentifier.slice(splitIndex + 1);
-  return { indexName, consumerName };
-}
+export const meta = ({ loaderData }) => [{ title: `${loaderData?.consumerName ?? 'Consumer'} · event-storage` }];
 
 export async function loader({ params, request }) {
-  const consumerIdentifier = params.consumerIdentifier;
-  const url = new URL(request.url);
-  const storeNameOverride = url.searchParams.get('store') || undefined;
-  const { eventstore } = await getEventStore({ readOnly: true }, storeNameOverride);
-
-  const parsed = parseConsumerRouteIdentifier(consumerIdentifier);
-  const streamName = parseStreamFromIndexName(parsed.indexName);
-  const consumer = eventstore.getConsumer(streamName, parsed.consumerName);
-  const consumerPosition = consumer.position;
-  const consumerState = consumer.state;
-  const indexLength = consumer.index.length;
-
-  return {
-    indexName: streamName,
-    indexLength,
-    consumerName: parsed.consumerName,
-    consumerPosition,
-    consumerState
-  };
+  const storeName = new URL(request.url).searchParams.get('store') || undefined;
+  const consumer = await getConsumerDetails(params.consumerIdentifier, storeName);
+  if (!consumer) {
+    throw data(null, { status: 404 });
+  }
+  return consumer;
 }
 
 export default function Consumer() {
-  const { indexName, indexLength, consumerName, consumerPosition, consumerState } =
-    useLoaderData();
-  const progressDisplay =
-    indexLength > 0 ? `${((consumerPosition / indexLength) * 100).toFixed(2)}%` : 'N/A';
+  const { consumerName, streamName, streamLength, position, state } = useLoaderData();
+  const storeLink = useStoreLink();
+  const progress = streamLength > 0 ? Math.min(100, (position / streamLength) * 100) : 100;
 
   return (
-    <div className="page-stack">
-      <section className="page-hero hero">
-        <div className="hero-text">
-          <div className="page-eyebrow eyebrow">Consumers</div>
-          <h2 className="page-title hero-title">
-            Consumer '{consumerName}@{indexName}'
-          </h2>
-          <p className="page-subtitle hero-sub">
-            Review current consumer position, progress through the source index, and persisted state.
-          </p>
-        </div>
-        <div className="page-actions hero-actions">
-          <span className="page-pill">
-            <i className="material-icons">timeline</i>
-            {progressDisplay === 'N/A' ? 'Progress unavailable' : `${progressDisplay} progress`}
-          </span>
-        </div>
-      </section>
+    <>
+      <PageHeader title={consumerName} parent={{ to: storeLink('/consumers'), label: 'Consumers' }}>
+        Follows <Link to={storeLink(`/streams/${encodeURIComponent(streamName)}`)}>{streamName}</Link>
+      </PageHeader>
 
-      <section className="detail-grid">
-        <article className="detail-card">
-          <div className="meta-list__label">Position</div>
-          <div className="detail-card__value">{consumerPosition}</div>
-        </article>
-        <article className="detail-card">
-          <div className="meta-list__label">Index</div>
-          <div className="detail-card__value text-mono">{indexName}</div>
-        </article>
-        <article className="detail-card">
-          <div className="meta-list__label">Progress</div>
-          <div className="detail-card__value">{progressDisplay}</div>
-        </article>
-      </section>
+      <dl className="stats">
+        <div className="stat">
+          <dt>Position</dt>
+          <dd className="num">{formatNumber(position)}</dd>
+          <dd className="stat__note">of {formatNumber(streamLength)} events</dd>
+        </div>
+        <div className="stat">
+          <dt>Behind</dt>
+          <dd className="num">{formatNumber(Math.max(0, streamLength - position))}</dd>
+          <dd className="stat__note">events not yet consumed</dd>
+        </div>
+        <div className="stat">
+          <dt>Progress</dt>
+          <dd className="num">{progress.toFixed(progress === 100 ? 0 : 1)}%</dd>
+          <dd className="stat__note">
+            <Meter value={progress} label="Progress" />
+          </dd>
+        </div>
+      </dl>
 
-      <section className="admin-panel card">
-        <div className="admin-panel__header card-head">
-          <div className="card-title-wrap">
-            <div className="panel-eyebrow eyebrow">State</div>
-            <h3 className="panel-title card-title">Consumer details</h3>
-          </div>
+      <section className="card">
+        <div className="card__head">
+          <h2>State</h2>
         </div>
-        <div className="admin-panel__body card-body card-body--panel">
-          <div className="meta-list">
-            <div className="meta-list__item">
-              <div className="meta-list__label">Index size</div>
-              <div className="meta-list__value">{indexLength}</div>
-            </div>
-            <div className="meta-list__item">
-              <div className="meta-list__label">State</div>
-              <div className="json-surface json-surface--short">
-                <Json data={consumerState} collapsed={3} />
-              </div>
-            </div>
-          </div>
+        <div className="card__body">
+          <Json data={state} collapsed={3} />
         </div>
       </section>
-    </div>
+    </>
   );
 }

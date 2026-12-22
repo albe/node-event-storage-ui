@@ -1,21 +1,13 @@
-describe('Query matcher assistant', () => {
-  it('adds an operator matcher rule from suggestions', () => {
+describe('Query conditions', () => {
+  it('adds a condition to the matcher', () => {
     cy.visit('/query?types=users');
 
-    cy.contains('Matcher Assistant').should('be.visible');
-
-    cy.get('[data-testid="matcher-mode"]').select('operator');
-
-    cy.get('[data-testid="matcher-path"] option')
-      .eq(1)
-      .then(($option) => {
-        cy.get('[data-testid="matcher-path"]').select($option.val());
-      });
-
-    cy.get('[data-testid="matcher-operator"]').clear().type('$gte');
-    cy.get('[data-testid="matcher-value"]').clear().type('1');
+    cy.get('[data-testid="matcher-path"]').type('payload.userId');
+    cy.get('[data-testid="matcher-operator"]').select('$gte');
+    cy.get('[data-testid="matcher-value"]').type('1');
     cy.get('[data-testid="matcher-add-rule"]').click();
 
+    cy.contains('[role=listitem]', 'payload.userId').should('be.visible');
     cy.get('#matcher').invoke('val').should('include', '$gte');
   });
 

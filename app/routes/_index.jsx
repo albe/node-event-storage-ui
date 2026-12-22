@@ -1,750 +1,377 @@
-import { useState } from 'react';
-import { useLoaderData } from 'react-router';
+import { useEffect, useState } from 'react';
+import { Link, useLoaderData, useNavigate, useRevalidator } from 'react-router';
 import getEventStore from '../../eventstore';
-import Chart from '../components/chart';
+import { listConsumers } from '../consumers.server';
+import Chart, { Legend } from '../components/chart';
+import Meter from '../components/meter';
+import PageHeader from '../components/page-header';
 import TimeAgo from '../components/time-ago';
+import useHydrated from '../hooks/hydrated';
+import useStoreLink from '../hooks/store';
 import useSysinfo from '../hooks/sysinfo';
-import Kpi from "../components/kpi.jsx";
-import Radial from "../components/radial.jsx";
+import { countPerTimeSlice } from '../../helpers/activity';
+import { formatBytes, formatNumber, pluralize } from '../../helpers/format';
 
-export const meta = () => [{ title: 'event-storage: Dashboard' }];
+const RECENT_EVENTS = 6;
+const ACTIVITY_EVENTS = 50;
+const ACTIVITY_SLICES = 20;
+const REFRESH_INTERVAL_MS = 5000;
+const SAMPLE_INTERVAL_SECONDS = 5;
+
+export const meta = () => [{ title: 'Dashboard · event-storage' }];
+
+/** Returns the newest events of a stream, newest first. */
+function readNewestEvents(eventstore, streamName, amount) {
+  const stream = eventstore.getEventStream(streamName);
+  const length = stream === false ? 0 : eventstore.getStreamVersion(streamName);
+  const events = [];
+  if (length > 0) {
+    stream
+      .from(length)
+      .backwards(amount)
+      .forEach((payload, metadata, stream) => events.push({ payload, metadata, stream }));
+  }
+  return events;
+}
 
 export async function loader({ request }) {
-  const url = new URL(request.url);
-  const storeNameOverride = url.searchParams.get('store') || undefined;
-  const { eventstore, storageStats } = await getEventStore({ readOnly: true }, storeNameOverride);
-
-  const consumers = await new Promise((resolve, reject) => {
-    eventstore.scanConsumers((err, scannedConsumers) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve(scannedConsumers);
-    });
-  });
+  const { searchParams } = new URL(request.url);
+  const storeName = searchParams.get('store') || undefined;
+  const activityStream = searchParams.get('activity') || '_all';
+  const { eventstore } = await getEventStore({ readOnly: true }, storeName);
+  const consumers = await listConsumers(storeName);
 
   return {
-    storeName: eventstore.storeName,
     storageDirectory: eventstore.storageDirectory,
-    streamsCount: Object.keys(eventstore.streams).length,
+    streamNames: Object.keys(eventstore.streams).sort(),
     eventsCount: eventstore.length,
     consumersCount: consumers.length,
-    stats: storageStats ?? {}
+    consumersBehind: consumers.filter(({ position, streamLength }) => position !== null && position < streamLength).length,
+    recentEvents: readNewestEvents(eventstore, '_all', RECENT_EVENTS).map(({ payload, metadata, stream }) => ({
+      stream,
+      type: typeof payload?.type === 'string' ? payload.type : null,
+      version: metadata.streamVersion,
+      committedAt: metadata.committedAt
+    })),
+    activityStream,
+    activity: countPerTimeSlice(
+      readNewestEvents(eventstore, activityStream, ACTIVITY_EVENTS).map(({ metadata }) => metadata.committedAt),
+      ACTIVITY_SLICES
+    )
   };
 }
 
-const COLORS = { primary: '#00bcd4', success: '#32d48e', warning: '#f59e0b' };
-const THEME_SERIES_COLORS = [
-  '#00bcd4',
-  '#32d48e',
-  '#f59e0b',
-  '#38bdf8',
-  '#ff6b6b',
-  '#b794f6',
-  '#f472b6',
-  '#fb923c',
-  '#0891b2',
-  '#9ca3af'
-];
-
-function formatDataSize(bytes) {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return '0 KB';
-  }
-
-  if (bytes >= 1024 ** 3) {
-    return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  }
-
-  if (bytes >= 1024 ** 2) {
-    return `${(bytes / 1024 ** 2).toFixed(2)} MB`;
-  }
-
-  return `${(bytes / 1024).toFixed(2)} KB`;
+function normalizePath(path) {
+  return (path ?? '').replace(/\\+/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
-function formatDataRate(bytesPerSecond) {
-  return `${formatDataSize(bytesPerSecond)}/s`;
+/** Returns the file system with the longest mount path that contains the storage directory. */
+function findStorageMount(fileSystems, storageDirectory) {
+  const directory = `${normalizePath(storageDirectory)}/`;
+  return (fileSystems ?? [])
+    .filter(({ mount }) => typeof mount === 'string' && directory.startsWith(`${normalizePath(mount)}/`))
+    .sort((a, b) => b.mount.length - a.mount.length)[0];
 }
 
-function normalizePathForMatch(path) {
-  if (typeof path !== 'string' || path.length === 0) {
-    return '';
-  }
+const activityDate = { month: 'short', day: 'numeric' };
+const activityTime = { hour: '2-digit', minute: '2-digit' };
 
-  return path
-    .replace(/\\+/g, '/')
-    .replace(/\/+$/g, '')
-    .toLowerCase();
-}
-
-function isSameOrParentPath(parentPath, childPath) {
-  if (!parentPath || !childPath) {
-    return false;
-  }
-
-  if (parentPath === childPath) {
-    return true;
-  }
-
-  return childPath.startsWith(`${parentPath}/`);
-}
-
-function getStorageMount(fsSize, storageDirectory) {
-  if (!(fsSize instanceof Array) || fsSize.length === 0) {
-    return null;
-  }
-
-  const normalizedStorageDirectory = normalizePathForMatch(storageDirectory);
-  if (!normalizedStorageDirectory) {
-    return null;
-  }
-
-  return fsSize.reduce((bestMatch, currentMount) => {
-    const normalizedMount = normalizePathForMatch(currentMount?.mount);
-    if (!isSameOrParentPath(normalizedMount, normalizedStorageDirectory)) {
-      return bestMatch;
-    }
-
-    const bestLength = normalizePathForMatch(bestMatch?.mount).length;
-    return normalizedMount.length > bestLength ? currentMount : bestMatch;
-  }, null);
-}
-
-function getNetworkOverview(networkStats) {
-  if (!(networkStats instanceof Array) || networkStats.length === 0) {
-    return {
-      rxTotal: 0,
-      txTotal: 0,
-      rxSec: 0,
-      txSec: 0,
-      online: false,
-      onlineInterfaceLabel: 'no interface'
-    };
-  }
-
-  const totals = networkStats.reduce(
-    (accumulator, stats) => ({
-      rxTotal: accumulator.rxTotal + (stats.rx_bytes || 0),
-      txTotal: accumulator.txTotal + (stats.tx_bytes || 0),
-      rxSec: accumulator.rxSec + (stats.rx_sec || 0),
-      txSec: accumulator.txSec + (stats.tx_sec || 0)
-    }),
-    { rxTotal: 0, txTotal: 0, rxSec: 0, txSec: 0 }
-  );
-
-  const activeInterface = networkStats.find((stats) => stats.operstate === 'up');
-
-  return {
-    ...totals,
-    online: Boolean(activeInterface),
-    onlineInterfaceLabel: activeInterface?.iface || 'no active interface'
-  };
-}
-
-function getNetworkInterfaces(networkStats) {
-  if (!(networkStats instanceof Array)) {
-    return [];
-  }
-
-  return networkStats
-    .map((stats) => stats.iface)
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b));
-}
-
-function isInterfaceOnline(networkStats, selectedInterface) {
-  if (!(networkStats instanceof Array) || networkStats.length === 0) {
-    return false;
-  }
-
-  if (selectedInterface === '_all') {
-    return networkStats.some((stats) => stats.operstate === 'up');
-  }
-
-  return networkStats.some(
-    (stats) => stats.iface === selectedInterface && stats.operstate === 'up'
-  );
-}
-
-function getNetworkRateForEntry(entry, selectedInterface) {
-  if (!entry) {
-    return { rxSec: 0, txSec: 0 };
-  }
-
-  if (selectedInterface === '_all') {
-    return { rxSec: entry.rxSec || 0, txSec: entry.txSec || 0 };
-  }
-
-  const interfaceStats = entry.interfaces?.[selectedInterface];
-  return {
-    rxSec: interfaceStats?.rxSec || 0,
-    txSec: interfaceStats?.txSec || 0
-  };
-}
-
-function networkChartData(history, selectedInterface) {
-  const samples = Array.isArray(history) ? history : [];
-
-  return {
-    labels: samples.map((_, index) =>
-      index === 0 ? 'now' : index === samples.length - 2 ? `${index * 5}s` : ''
-    ),
-    datasets: [
-      {
-        label: 'RX/s',
-        data: samples.map((entry) => getNetworkRateForEntry(entry, selectedInterface).rxSec).reverse(),
-        borderColor: COLORS.primary,
-        backgroundColor: COLORS.primary + '1f',
-        borderWidth: 2.8,
-        fill: true,
-        tension: 0.35,
-        pointRadius: 0
-      },
-      {
-        label: 'TX/s',
-        data: samples.map((entry) => getNetworkRateForEntry(entry, selectedInterface).txSec).reverse(),
-        borderColor: COLORS.success,
-        backgroundColor: COLORS.success + '1f',
-        borderWidth: 2.6,
-        fill: true,
-        tension: 0.35,
-        pointRadius: 0
-      }
-    ]
-  };
-}
-
-const networkChartOptions = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: {
-    legend: { display: false },
-    tooltip: {
-      mode: 'index',
-      intersect: false,
-      callbacks: {
-        label(context) {
-          return `${context.dataset.label} ${formatDataRate(context.parsed.y || 0)}`;
-        }
-      }
-    }
-  },
-  scales: {
-    y: {
-      beginAtZero: true,
-      ticks: {
-        color: '#9e9e9e',
-        font: { size: 11 },
-        callback(value) {
-          return formatDataRate(Number(value || 0));
-        }
-      },
-      grid: { color: 'rgba(255,255,255,0.06)', drawBorder: false }
-    },
-    x: { ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { display: false } }
-  }
-};
-
-function eventsChartData({ times, amounts }) {
-  return {
-    labels: (times || []).map((timestamp) => new Date(timestamp).toLocaleTimeString()),
-    datasets: [{
-      data: amounts || [],
-      borderColor: COLORS.primary,
-      backgroundColor: COLORS.primary + '2e',
-      borderWidth: 3,
-      fill: true,
-      tension: 0.35,
-      pointRadius: 0
-    }]
-  };
-}
-
-const eventsChartOptions = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: { legend: { display: false }, tooltip: { mode: 'index', intersect: false } },
-  scales: {
-    y: { beginAtZero: true, ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { color: 'rgba(255,255,255,0.06)', drawBorder: false } },
-    x: { ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { display: false } }
-  }
-};
-
-function EventsChart({ datas }) {
-  const [currentStream, setStream] = useState('_all');
-  const commitTimes = datas[currentStream]?.times || [];
-  const lastCommit = commitTimes.length > 0 ? commitTimes[commitTimes.length - 1] : 0;
+function ActivityCard({ activity, activityStream, streamNames }) {
+  const hydrated = useHydrated();
+  const navigate = useNavigate();
+  const storeLink = useStoreLink();
+  const events = activity.reduce((sum, { count }) => sum + count, 0);
+  const spansDays = activity.length > 0 && activity.at(-1).start - activity[0].start > 24 * 3600 * 1000;
+  // The locale and timezone are only known in the browser.
+  const format = hydrated && new Intl.DateTimeFormat(undefined, spansDays ? { ...activityDate, ...activityTime } : activityTime);
 
   return (
-    <section className="admin-panel card">
-      <div className="admin-panel__header card-head">
-        <div className="card-title-wrap">
-          <div className="panel-eyebrow eyebrow">Events</div>
-          <h3 className="panel-title card-title">Stream Events</h3>
-          <p className="panel-subtitle hero-sub">Review recent event throughput for the selected stream.</p>
-        </div>
-        <div className="admin-panel__toolbar">
-          <label htmlFor="streamSelect" className="sr-only">
-            Stream
-          </label>
-          <select
-            id="streamSelect"
-            className="select"
-            value={currentStream}
-            onChange={(e) => setStream(e.target.value)}
-          >
-            {Object.keys(datas)
-              .sort()
-              .map((stream) => (
-                <option key={stream} value={stream}>
-                  {stream}
-                </option>
-              ))}
-          </select>
-        </div>
+    <section className="card card--fill">
+      <div className="card__head">
+        <h2>Commit activity</h2>
+        <select
+          className="select select--inline"
+          aria-label="Stream"
+          value={activityStream}
+          onChange={(event) =>
+            navigate(storeLink('/', { activity: event.target.value }), { replace: true, preventScrollReset: true })
+          }
+        >
+          {streamNames.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
       </div>
-      <div className="admin-panel__body card-body card-body--panel">
-        <div className="admin-chart-surface">
+      <div className="card__body">
+        {activity.length === 0 ? (
+          <div className="empty">No events committed yet</div>
+        ) : (
           <Chart
-            className="admin-chart admin-chart--events"
-            type="Line"
-            options={eventsChartOptions}
-            data={eventsChartData(currentStream in datas ? datas[currentStream] : {})}
+            type="bar"
+            tall
+            title="Number of events per time slice"
+            labels={activity.map(({ start }) => (format ? format.format(start) : ''))}
+            series={[{ label: 'events', data: activity.map(({ count }) => count) }]}
+            format={(value) => (Number.isInteger(value) ? formatNumber(value) : '')}
           />
-        </div>
+        )}
       </div>
-      <div className="admin-panel__footer">
-        <div className="admin-chart-meta">
-          <i className="material-icons">access_time</i>
-          <span>last commit <TimeAgo value={lastCommit} /></span>
-        </div>
-      </div>
+      <div className="card__foot">Last {pluralize(events, 'event')} by commit time</div>
     </section>
   );
 }
 
-function memChartData(datas) {
-  return {
-    labels: datas.map((_, index) =>
-      index === 0 ? 'now' : index === datas.length - 2 ? `${index * 10}s` : ''
-    ),
-    datasets: [
-      {
-        label: 'Used',
-        data: datas.map((data) => (data.used / data.total) * 100).reverse(),
-        backgroundColor: COLORS.primary,
-        borderRadius: 8,
-        barPercentage: 0.6
-      },
-      {
-        label: 'Free',
-        data: datas.map((data) => (data.free / data.total) * 100).reverse(),
-        backgroundColor: COLORS.success,
-        borderRadius: 8,
-        barPercentage: 0.6
+function RecentEventsCard({ events }) {
+  const storeLink = useStoreLink();
+
+  return (
+    <section className="card">
+      <div className="card__head">
+        <h2>Latest events</h2>
+        <Link to={storeLink('/streams/_all')}>View all</Link>
+      </div>
+      {events.length === 0 ? (
+        <div className="empty">No events committed yet</div>
+      ) : (
+        <ul className="feed">
+          {events.map(({ stream, type, version, committedAt }) => (
+            <li key={`${stream}@${version}`}>
+              <Link to={storeLink(`/streams/${encodeURIComponent(stream)}`)}>
+                <span>
+                  <strong>{type ?? 'Event'}</strong>
+                </span>
+                <span className="muted">
+                  <TimeAgo value={committedAt} />
+                </span>
+                <span className="muted">
+                  {stream} · version {version}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function sampleLabels(samples) {
+  return samples.map((_, index) => {
+    const age = (samples.length - 1 - index) * SAMPLE_INTERVAL_SECONDS;
+    return age === 0 ? 'now' : `-${age}s`;
+  });
+}
+
+function SystemCard({ title, reading, toolbar, note, children }) {
+  return (
+    <section className="card">
+      <div className="card__head">
+        <h2>{title}</h2>
+        {toolbar ?? <span className="reading num">{reading}</span>}
+      </div>
+      <div className="card__body stack">{children}</div>
+      <div className="card__foot">{note}</div>
+    </section>
+  );
+}
+
+const formatPercent = (value) => `${Math.round(value)}%`;
+
+function CpuCard({ history, cores }) {
+  const latest = history.at(-1);
+  return (
+    <SystemCard
+      title="CPU"
+      reading={latest ? `${latest.load.toFixed(1)}%` : '—'}
+      note={
+        <>
+          <span>{pluralize(cores.length, 'core')}</span>
+          <div className="cores" role="img" aria-label="Current load per core">
+            {cores.map((core, index) => {
+              const load = core.at(-1)?.load ?? 0;
+              return (
+                <span key={index} title={`Core ${index + 1}: ${load.toFixed(1)}%`}>
+                  <i style={{ height: `${load}%` }} />
+                </span>
+              );
+            })}
+          </div>
+        </>
       }
-    ]
-  };
-}
-
-const memChartOptions = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: { legend: { display: false }, tooltip: { mode: 'index', intersect: false } },
-  scales: {
-    y: { beginAtZero: true, max: 100, stacked: true, ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { color: 'rgba(255,255,255,0.06)', drawBorder: false } },
-    x: { stacked: true, ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { display: false } }
-  }
-};
-
-function MemUsageChart({ usage }) {
-  return (
-    <section className="admin-panel card">
-      <div className="admin-panel__header card-head">
-        <div className="card-title-wrap">
-          <div className="panel-eyebrow eyebrow">System</div>
-          <h3 className="panel-title card-title">MEM Usage</h3>
-          <p className="panel-subtitle hero-sub">Used versus available memory over recent samples.</p>
-        </div>
-        <span className="page-pill">used / available</span>
-      </div>
-      <div className="admin-panel__body card-body card-body--panel">
-        <div className="admin-chart-surface">
-          <Chart className="admin-chart admin-chart--memory" type="Bar" options={memChartOptions} data={memChartData(usage)} />
-        </div>
-      </div>
-      <div className="admin-panel__footer">
-        <div className="admin-chart-meta">
-          <i className="material-icons">history</i>
-          <span>last {usage.length * 10} seconds</span>
-        </div>
-      </div>
-    </section>
+    >
+      <Chart
+        type="line"
+        title="CPU load over time"
+        labels={sampleLabels(history)}
+        series={[
+          { label: 'user', data: history.map(({ loadUser }) => loadUser) },
+          { label: 'system', data: history.map(({ loadSystem }) => loadSystem) }
+        ]}
+        format={formatPercent}
+      />
+      <Legend labels={['User', 'System']} />
+    </SystemCard>
   );
 }
 
-function cpuBreakdownChartData(datas) {
-  return {
-    labels: datas.map((_, index) =>
-      index === 0 ? 'now' : index === datas.length - 2 ? `${index * 10}s` : ''
-    ),
-    datasets: [
-      {
-        label: 'User',
-        data: datas.map((data) => data.loadUser).reverse(),
-        borderColor: COLORS.primary,
-        backgroundColor: COLORS.primary + '2e',
-        borderWidth: 3,
-        fill: true,
-        tension: 0.4,
-        pointRadius: 0
-      },
-      {
-        label: 'IRQ',
-        data: datas.map((data) => data.loadIrq).reverse(),
-        borderColor: COLORS.success,
-        backgroundColor: COLORS.success + '28',
-        borderWidth: 2.6,
-        fill: true,
-        tension: 0.4,
-        pointRadius: 0
-      },
-      {
-        label: 'Nice',
-        data: datas.map((data) => data.loadNice).reverse(),
-        borderColor: COLORS.warning,
-        backgroundColor: COLORS.warning + '24',
-        borderWidth: 2.4,
-        fill: true,
-        tension: 0.4,
-        pointRadius: 0
+function MemoryCard({ history, mem }) {
+  return (
+    <SystemCard
+      title="Memory"
+      reading={mem ? formatPercent((mem.used / mem.total) * 100) : '—'}
+      note={
+        <>
+          <span>{mem ? `${formatBytes(mem.used)} of ${formatBytes(mem.total)}` : 'Waiting for data'}</span>
+          {mem?.swaptotal > 0 && (
+            <span className={mem.swapused / mem.swaptotal > 0.95 ? 'error-text' : undefined}>
+              Swap {formatBytes(mem.swapused)} of {formatBytes(mem.swaptotal)}
+            </span>
+          )}
+        </>
       }
-    ]
-  };
-}
-
-function coreSeriesColor(index) {
-  return THEME_SERIES_COLORS[index % THEME_SERIES_COLORS.length];
-}
-
-function cpuCoreChartData(coreUsage) {
-  const maxSamples = coreUsage.reduce((max, series) => Math.max(max, series.length), 0);
-  const labels = Array.from({ length: maxSamples }, (_, index) =>
-    index === 0 ? 'now' : index === maxSamples - 2 ? `${index * 10}s` : ''
+    >
+      <Chart
+        type="line"
+        title="Used memory over time"
+        labels={sampleLabels(history)}
+        series={[{ label: 'used', data: history.map(({ used, total }) => (used / total) * 100) }]}
+        format={formatPercent}
+        max={100}
+      />
+      <Legend labels={['Used']} />
+    </SystemCard>
   );
-
-  return {
-    labels,
-    datasets: coreUsage.map((series, index) => ({
-      label: `CPU ${index + 1}`,
-      data: series.map((point) => point.load).reverse(),
-      borderColor: coreSeriesColor(index),
-      borderWidth: 2,
-      fill: false,
-      tension: 0.25,
-      pointRadius: 0
-    }))
-  };
 }
 
-const cpuBreakdownChartOptions = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: { legend: { display: false }, tooltip: { mode: 'index', intersect: false } },
-  scales: {
-    y: { beginAtZero: true, /*max: 100,*/ ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { color: 'rgba(255,255,255,0.06)', drawBorder: false } },
-    x: { ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { display: false } }
-  }
-};
-
-const cpuCoreChartOptions = {
-  responsive: true,
-  maintainAspectRatio: false,
-  plugins: {
-    legend: { display: false, position: 'bottom', labels: { color: '#9e9e9e', boxWidth: 10 } },
-    tooltip: { mode: 'index', intersect: false }
-  },
-  scales: {
-    y: { beginAtZero: true, /*max: 100,*/ ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { color: 'rgba(255,255,255,0.06)', drawBorder: false } },
-    x: { ticks: { color: '#9e9e9e', font: { size: 11 } }, grid: { display: false } }
-  }
-};
-
-function CpuUsageChart({ usage, coreUsage }) {
-  const [mode, setMode] = useState('breakdown');
-  const hasCoreUsage = Array.isArray(coreUsage) && coreUsage.length > 0;
-  const showCoreMode = mode === 'cores' && hasCoreUsage;
-
-  const change = Array.isArray(usage) && usage.length > 0 ? (usage.at(-1)?.load - usage.at(-2)?.load) : 0;
-  const chartData = showCoreMode ? cpuCoreChartData(coreUsage) : cpuBreakdownChartData(usage);
-  const chartOptions = showCoreMode ? cpuCoreChartOptions : cpuBreakdownChartOptions;
+function NetworkCard({ history, networkStats }) {
+  const [selected, setSelected] = useState('');
+  const interfaces = (networkStats ?? []).map(({ iface }) => iface).filter(Boolean).sort();
+  const rates = history.map((entry) => (selected ? entry.interfaces[selected] : entry) ?? { rxSec: 0, txSec: 0 });
+  const latest = rates.at(-1);
+  const formatRate = (value) => `${formatBytes(value)}/s`;
 
   return (
-    <section className="admin-panel card">
-      <div className="admin-panel__header card-head">
-        <div className="card-title-wrap">
-          <div className="panel-eyebrow eyebrow">System</div>
-          <h3 className="panel-title card-title">CPU Load <Kpi value={change} /></h3>
-          <p className="panel-subtitle hero-sub">
-            {showCoreMode
-              ? 'Per-core total CPU load over recent samples.'
-              : 'Current CPU load broken down by user, irq, and nice.'}
-          </p>
-        </div>
-        <div className="admin-panel__toolbar">
-          <label htmlFor="cpuModeSelect" className="sr-only">CPU chart mode</label>
-          <select
-            id="cpuModeSelect"
-            className="select"
-            value={mode}
-            onChange={(e) => setMode(e.target.value)}
-          >
-            <option value="breakdown">user / irq / nice</option>
-            <option value="cores" disabled={!hasCoreUsage}>per core total</option>
-          </select>
-        </div>
-      </div>
-      <div className="admin-panel__body card-body card-body--panel">
-        <div className="admin-chart-surface">
-          <Chart className="admin-chart admin-chart--load" type="Line" options={chartOptions} data={chartData} />
-        </div>
-      </div>
-      <div className="admin-panel__footer">
-        <div className="admin-chart-meta">
-          <i className="material-icons">history</i>
-          <span>last {usage.length * 5} seconds</span>
-        </div>
-      </div>
-    </section>
+    <SystemCard
+      title="Network"
+      toolbar={
+        <select
+          className="select select--inline"
+          aria-label="Network interface"
+          value={selected}
+          onChange={(event) => setSelected(event.target.value)}
+        >
+          <option value="">All interfaces</option>
+          {interfaces.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      }
+      note={
+        <span className="num">
+          {latest ? `${formatRate(latest.rxSec)} received, ${formatRate(latest.txSec)} sent` : 'Waiting for data'}
+        </span>
+      }
+    >
+      <Chart
+        type="line"
+        title="Network traffic over time"
+        labels={sampleLabels(history)}
+        series={[
+          { label: 'received', data: rates.map(({ rxSec }) => rxSec) },
+          { label: 'sent', data: rates.map(({ txSec }) => txSec) }
+        ]}
+        format={formatRate}
+        suggestedMax={1024}
+      />
+      <Legend labels={['Received', 'Sent']} />
+    </SystemCard>
   );
 }
 
-function NetworkUsageChart({ history, networkStats }) {
-  const [selectedInterface, setSelectedInterface] = useState('_all');
-  const overview = getNetworkOverview(networkStats);
-  const interfaces = getNetworkInterfaces(networkStats);
-  const effectiveInterface = selectedInterface === '_all' || interfaces.includes(selectedInterface)
-    ? selectedInterface
-    : '_all';
-  const hasInterfaces = interfaces.length > 0;
-  const selectedLabel =
-    effectiveInterface === '_all' ? overview.onlineInterfaceLabel : effectiveInterface;
-  const selectedOnline = isInterfaceOnline(networkStats, effectiveInterface);
-  const samples = Array.isArray(history) ? history : [];
-  const latestSample = samples.length > 0 ? samples[samples.length - 1] : null;
-  const selectedRate = getNetworkRateForEntry(latestSample, effectiveInterface);
+function useAutoRefresh() {
+  const { revalidate } = useRevalidator();
 
-  return (
-    <section className="admin-panel card">
-      <div className="admin-panel__header card-head">
-        <div className="card-title-wrap">
-          <div className="panel-eyebrow eyebrow">Network</div>
-          <h3 className="panel-title card-title">RX / TX
-            {selectedOnline ?
-              <span className="kpi-pill up">
-                <i className="material-icons">arrow_upward</i>
-              </span>
-              :
-              <span className="kpi-pill down">
-                <i className="material-icons btn--outline-danger">arrow_downward</i>
-              </span>
-          }</h3>
-          <p className="panel-subtitle hero-sub">Incoming and outgoing transfer rate over recent samples.</p>
-        </div>
-        <div className="admin-panel__toolbar">
-          <label htmlFor="networkInterfaceSelect" className="sr-only">
-            Interface
-          </label>
-          <select
-            id="networkInterfaceSelect"
-            className="select"
-            value={effectiveInterface}
-            onChange={(event) => setSelectedInterface(event.target.value)}
-            disabled={!hasInterfaces}
-          >
-            <option value="_all">all interfaces</option>
-            {interfaces.map((interfaceName) => (
-              <option key={interfaceName} value={interfaceName}>
-                {interfaceName}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-      <div className="admin-panel__body card-body card-body--panel">
-        <div className="admin-chart-surface">
-          <Chart
-            className="admin-chart admin-chart--network"
-            type="Line"
-            options={networkChartOptions}
-            data={networkChartData(history, effectiveInterface)}
-          />
-        </div>
-      </div>
-      <div className="admin-panel__footer">
-        <div className="admin-chart-meta">
-          <i className="material-icons">swap_vert</i>
-          <span>
-            RX {formatDataRate(selectedRate.rxSec)} / TX {formatDataRate(selectedRate.txSec)}
-          </span>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function MetricCard({ label, icon, value, meta, children, className = '' }) {
-  return (
-    <article className={`metric-card ${className}`.trim()}>
-      <div className="metric-card__header">
-        <div className="metric-card__label">{label}</div>
-        <span className="metric-card__icon">{icon}</span>
-      </div>
-      <div className="metric-card__value">{value}</div>
-      <div className="metric-card__meta">{meta}</div>
-      {children}
-    </article>
-  );
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        revalidate();
+      }
+    }, REFRESH_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [revalidate]);
 }
 
 export default function Dashboard() {
-  const { storeName, storageDirectory, streamsCount, eventsCount, consumersCount, stats } =
+  const { storageDirectory, streamNames, eventsCount, consumersCount, consumersBehind, recentEvents, activity, activityStream } =
     useLoaderData();
+  const storeLink = useStoreLink();
   const sysinfo = useSysinfo();
-  const networkOverview = getNetworkOverview(sysinfo.networkStats);
-  const swapUsage =
-    sysinfo.mem && sysinfo.mem.swaptotal > 0 ? sysinfo.mem.swapused / sysinfo.mem.swaptotal : 0;
+  useAutoRefresh();
 
-  sysinfo.fsSize = getStorageMount(sysinfo.fsSize, storageDirectory);
+  const disk = findStorageMount(sysinfo.fsSize, storageDirectory);
+  const node = sysinfo.processLoad?.[0];
 
   return (
-    <div className="page-stack">
-      <section className="page-hero hero">
-        <div className="hero-text">
-          <div className="page-eyebrow eyebrow">Workspace</div>
-          <h2 className="page-title hero-title">Dashboard ({storeName})</h2>
-          <p className="page-subtitle hero-sub">
-            Monitor stream volume, system utilization, and storage health.
-          </p>
+    <>
+      <PageHeader title="Dashboard">
+        <span className="mono">{storageDirectory}</span>
+      </PageHeader>
+
+      <dl className="stats">
+        <div className="stat">
+          <dt>Events</dt>
+          <dd className="num">{formatNumber(eventsCount)}</dd>
+          <dd className="stat__note">
+            {recentEvents.length > 0 && (
+              <>
+                last commit <TimeAgo value={recentEvents[0].committedAt} />
+              </>
+            )}
+          </dd>
         </div>
-        <div className="page-actions hero-actions">
-          <span className="page-pill">
-            <i className="material-icons">view_stream</i>
-            {streamsCount} streams
-          </span>
-          <span className="page-pill">
-            <i className="material-icons">dynamic_feed</i>
-            {eventsCount} events
-          </span>
-          <span className="page-pill">
-            <i className="material-icons">groups</i>
-            {consumersCount} consumers
-          </span>
+        <div className="stat">
+          <dt>Streams</dt>
+          <dd className="num">{formatNumber(streamNames.length)}</dd>
+          <dd className="stat__note">
+            <Link to={storeLink('/streams')}>Browse streams</Link>
+          </dd>
         </div>
-      </section>
+        <div className="stat">
+          <dt>Consumers</dt>
+          <dd className="num">{formatNumber(consumersCount)}</dd>
+          <dd className="stat__note">
+            <Link to={storeLink('/consumers')}>{consumersBehind > 0 ? `${consumersBehind} behind` : consumersCount > 0 ? 'All up to date' : 'Browse consumers'}</Link>
+          </dd>
+        </div>
+        <div className="stat">
+          <dt>Disk</dt>
+          <dd className="num">{disk ? formatPercent(disk.use) : '—'}</dd>
+          <dd className="stat__note">
+            {disk && <Meter value={disk.use} label="Used disk space" dangerAt={90} />}
+            {disk ? `${formatBytes(disk.available)} free of ${formatBytes(disk.size)}` : 'Waiting for data'}
+          </dd>
+        </div>
+        <div className="stat">
+          <dt>Node.js processes</dt>
+          <dd className="num">{node ? `${node.cpu.toFixed(1)}%` : '—'}</dd>
+          <dd className="stat__note">{node ? `CPU, using ${node.mem.toFixed(1)}% of memory` : 'Waiting for data'}</dd>
+        </div>
+      </dl>
 
-      <section className="metric-grid">
-        <MetricCard
-          label="Streams"
-          icon={<i className="material-icons">view_stream</i>}
-          value={streamsCount}
-          meta="Indexed event streams available in this store."
-          className="metric-card--primary"
-        />
-        <MetricCard
-          label="Events"
-          icon={<i className="material-icons">bolt</i>}
-          value={eventsCount}
-          meta="Committed events currently persisted on disk."
-          className="metric-card--purple"
-        />
-        <MetricCard
-          label="Consumers"
-          icon={<i className="material-icons">sync_alt</i>}
-          value={consumersCount}
-          meta="Projection consumers scanning stream activity."
-          className="metric-card--success"
-        />
-        <MetricCard
-          label="Storage path"
-          icon={<i className="material-icons">folder_open</i>}
-          value={<span className="text-mono text-mono--sm">{storageDirectory}</span>}
-          meta="Resolved storage directory for the active store."
-          className="metric-card--warning"
-        />
-      </section>
+      <div className="grid-main">
+        <ActivityCard activity={activity} activityStream={activityStream} streamNames={streamNames} />
+        <RecentEventsCard events={recentEvents} />
+      </div>
 
-      <section className="panel-grid panel-grid--thirds">
-        <EventsChart datas={stats.commits || {}} />
-        <CpuUsageChart usage={sysinfo.history.cpu} coreUsage={sysinfo.history.cpus || []} />
-        <NetworkUsageChart history={sysinfo.history.network} networkStats={sysinfo.networkStats} />
-      </section>
-
-      <section className="panel-grid panel-grid--quarters">
-        <MetricCard
-          label="Used Space"
-          icon={<i className="material-icons">storage</i>}
-          value={
-            sysinfo.fsSize
-              ? `${(sysinfo.fsSize.used / 1e9).toFixed(1)}GB`
-              : '—'
-          }
-          meta={sysinfo.fsSize ? '' : 'Waiting for fs stats'}
-          className="metric-card--info"
-        >
-          {sysinfo.fsSize && <Radial value={sysinfo.fsSize.use ?? 0} label={sysinfo.fsSize.mount} caption={(sysinfo.fsSize.size / 1e9).toFixed(1)+'GB'} />}
-        </MetricCard>
-        <MetricCard
-          label="Used Memory"
-          icon={<i className="material-icons">memory</i>}
-          value={
-            sysinfo.mem
-              ? `${(sysinfo.mem.used / 2 ** 30).toFixed(1)}GiB`
-              : '—'
-          }
-          meta={
-            sysinfo.mem
-              ? `SWAP ${(sysinfo.mem.swapused / 2 ** 30).toFixed(1)}/${(
-                  sysinfo.mem.swaptotal / 2 ** 30
-                ).toFixed(1)} GiB`
-              : 'Waiting for memory stats'
-          }
-          className="metric-card--pink"
-        >
-          {sysinfo.mem && <Radial className="pink"
-                                  value={sysinfo.mem.used}
-                                  max={sysinfo.mem.total}
-                                  label="Total"
-                                  caption={(sysinfo.mem.total / 2 ** 30).toFixed(1)+'GiB'} />}
-          {swapUsage > 0.95 && <div className="metric-card__meta danger">Swap usage is high.</div>}
-        </MetricCard>
-        <MetricCard
-          label="NodeJS"
-          icon={<img src="/nodejs-icon.png" width="24" height="24" alt="Node.js" />}
-          value={
-            sysinfo.processLoad
-              ? `${sysinfo.processLoad[0].cpu.toFixed(2)}%/${sysinfo.processLoad[0].mem.toFixed(2)}%`
-              : '—'
-          }
-          meta={
-            sysinfo.processLoad && sysinfo.processLoad[0].cpu > 50 ? 'cpu/mem · high load' : 'cpu/mem'
-          }
-          className="metric-card--success"
-        />
-        <MetricCard
-          label="Network"
-          icon={<i className="material-icons">swap_horiz</i>}
-          value={`RX ${formatDataSize(networkOverview.rxTotal)} / TX ${formatDataSize(networkOverview.txTotal)}`}
-          meta={
-            networkOverview.online
-              ? `online (${networkOverview.onlineInterfaceLabel}) · ${formatDataRate(networkOverview.rxSec)} / ${formatDataRate(networkOverview.txSec)}`
-              : 'No active network interface'
-          }
-          className="metric-card--warning"
-        />
-      </section>
-    </div>
+      <div className="grid-3">
+        <CpuCard history={sysinfo.history.cpu} cores={sysinfo.history.cpus} />
+        <MemoryCard history={sysinfo.history.mem} mem={sysinfo.mem} />
+        <NetworkCard history={sysinfo.history.network} networkStats={sysinfo.networkStats} />
+      </div>
+    </>
   );
 }
